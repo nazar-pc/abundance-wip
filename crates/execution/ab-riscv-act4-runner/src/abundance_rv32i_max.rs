@@ -1,5 +1,5 @@
 use crate::instruction::MachineModePlaceholder;
-use crate::interpreter::{CoreConfig, MISA_A, MISA_B, MISA_I, MISA_M};
+use crate::interpreter::CoreConfig;
 use ab_riscv_interpreter::prelude::*;
 use ab_riscv_macros::{instruction, instruction_execution};
 use ab_riscv_primitives::prelude::*;
@@ -7,7 +7,6 @@ use core::fmt;
 
 /// Configuration of the RV32I-max core
 pub(crate) const ABUNDANCE_RV32I_MAX_CONFIG: CoreConfig = CoreConfig {
-    misa_extensions: MISA_A | MISA_B | MISA_I | MISA_M,
     zkr: true,
     zca: true,
 };
