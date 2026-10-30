@@ -1,10 +1,10 @@
 # ACT4 framework top-level config for the abundance RV64I core with Zve32x and Zvbb.
 #
 # This is a minimal counterpart to abundance-rv64i-max: only the base ISA (plus Zicsr, Sm and
-# Ssstrict, which every core here needs) and a narrow set of vector extensions (Zve32x, Zvbb and
-# its Zvkb subset) with VLEN=128 are enabled. Everything else is disabled to avoid mostly repeating
-# the abundance-rv64i-max run, what remains are base ISA tests and vector tests with ELEN=32 and
-# VLEN=128.
+# Ssstrict, which every core here implements) and a narrow set of vector extensions (Zve32x,
+# Zvbb and its Zvkb subset) with VLEN=128 are enabled. Everything else is disabled to avoid
+# mostly repeating the abundance-rv64i-max run, what remains are base ISA tests and vector tests
+# with ELEN=32 and VLEN=128.
 #
 # compiler_exe: riscv64-unknown-elf-gcc on $PATH, targeting lp64 ABI (no F/D).
 #   The march string must match the extensions in abundance-rv64i-zve32x-zvbb.yaml.
