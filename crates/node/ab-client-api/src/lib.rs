@@ -182,11 +182,14 @@ pub enum PersistSuperSegmentsError {
 /// NOTE:
 /// <div class="warning">
 /// Blocks or their parts returned from these APIs are reference-counted and cheap to clone.
-/// However, it is not expected that they will be retained in memory for a long time. Blocks and
-/// headers will not be pruned until their reference count goes down to one. This is imported when
-/// there is an ongoing block import happening and its parent must exist until the import
-/// finishes. Forks that can't become a part of the best chain anymore are the exception (see
+/// Blocks and headers are kept while they are referenced, which is important when there is an
+/// ongoing block import happening and its parent must exist until the import finishes. Forks that
+/// can't become a part of the best chain anymore are the exception (see
 /// `ConsensusConstants::block_confirmation_depth`), importing their blocks fails instead.
+///
+/// However, references are expected to be short-lived. Only recent blocks are retained, and blocks
+/// far behind the best block that are still referenced are reported as an error. Requests from
+/// other nodes must stay within the retained blocks too.
 /// </div>
 pub trait ChainInfo<Block>: Clone + Send + Sync + 'static
 where

@@ -41,6 +41,7 @@ use gdt_cpus::{ThreadPriority, set_thread_priority};
 use std::collections::HashSet;
 use std::fs::{OpenOptions, TryLockError};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::pin::pin;
 use std::task::{Context, Poll};
@@ -55,6 +56,8 @@ use triomphe::Arc;
 /// too large to handle
 const POT_VERIFIER_CACHE_SIZE: u32 = 30_000;
 const INFORMER_INTERVAL: Duration = Duration::from_secs(5);
+/// The number of the most recent segments whose blocks are kept in the database
+const RETAINED_SEGMENTS: NonZeroU64 = NonZeroU64::new(5).expect("Not zero; qed");
 
 type PosTable = ChiaTable;
 
@@ -466,6 +469,15 @@ impl Run {
         let client_database =
             ClientDatabase::<OwnedBeaconChainBlock, _>::open(ClientDatabaseOptions {
                 block_confirmation_depth: consensus_constants.block_confirmation_depth,
+                shard_confirmation_depth: consensus_constants.shard_confirmation_depth,
+                retarget_interval: consensus_constants.retarget_interval,
+                entropy_injection_interval: consensus_constants.pot.entropy_injection_interval,
+                entropy_injection_lookback_depth: consensus_constants
+                    .pot
+                    .entropy_injection_lookback_depth,
+                shard_rotation_interval: consensus_constants.shard_rotation_interval,
+                shard_rotation_delay: consensus_constants.shard_rotation_delay,
+                retained_segments: RETAINED_SEGMENTS,
                 genesis_block_builder: || GenesisBlockBuilderResult {
                     block: genesis_block.clone(),
                     // TODO: Fill correct initial state
@@ -491,10 +503,9 @@ impl Run {
             POT_VERIFIER_CACHE_SIZE,
         );
 
-        let best_beacon_chain_header = client_database.best_header();
-
+        // The best header is not kept around, the database keeps blocks while they are referenced
         let pot_state = Arc::new(init_pot_state(
-            best_beacon_chain_header.header(),
+            client_database.best_header().header(),
             pot_verifier.clone(),
             consensus_constants.block_authoring_delay,
         ));
