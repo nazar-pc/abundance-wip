@@ -1,5 +1,5 @@
 use crate::DatabaseId;
-use crate::page_group::page_group_header::StorageItemPageGroupHeader;
+use crate::page_group::page_group_header::PageGroupHeaderPrefix;
 use crate::page_group::permanent::StorageItemPermanent;
 use crate::page_group::slice::StorageItemSlice;
 use crate::page_group::temporary::StorageItemTemporary;
@@ -258,9 +258,9 @@ fn read_of_unknown_storage_item_variant_fails() {
 fn read_of_invalid_page_group_header_fails() {
     let read = |bytes: &[u8]| {
         let storage_item = storage_item_with_fields(&[bytes]);
-        StorageItemPageGroupHeader::read_fields(&mut FieldsReader::new(&storage_item).unwrap())
+        PageGroupHeaderPrefix::read_fields(&mut FieldsReader::new(&storage_item).unwrap())
     };
-    let size = StorageItemPageGroupHeader::SIZE as usize;
+    let size = PageGroupHeaderPrefix::SIZE as usize;
     let mut bytes = vec![0; size];
     assert_matches!(read(&bytes), Ok(_));
 
@@ -271,13 +271,13 @@ fn read_of_invalid_page_group_header_fails() {
     );
 
     // Page group kinds are 0 and 1
-    bytes[offset_of!(StorageItemPageGroupHeader, page_group_kind)] = 2;
+    bytes[offset_of!(PageGroupHeaderPrefix, page_group_kind)] = 2;
     assert_matches!(read(&bytes), Err(StorageItemError::InvalidBufferContents));
 }
 
 /// Page group header followed by a field that it doesn't have
 #[derive(Debug)]
-struct PageGroupHeaderWithExtraField(StorageItemPageGroupHeader);
+struct PageGroupHeaderWithExtraField(PageGroupHeaderPrefix);
 
 impl StorageItem for PageGroupHeaderWithExtraField {
     fn write_fields<Writer>(&self, writer: &mut Writer) -> Result<u8, Writer::Error>
@@ -299,7 +299,7 @@ impl StorageItem for PageGroupHeaderWithExtraField {
 fn read_of_storage_item_with_unexpected_fields_fails() {
     let container = StorageItemContainer {
         sequence_number: 0,
-        storage_item: PageGroupHeaderWithExtraField(StorageItemPageGroupHeader {
+        storage_item: PageGroupHeaderWithExtraField(PageGroupHeaderPrefix {
             database_id: DatabaseId::new([1; _]),
             database_version: 0,
             page_group_kind: PageGroupKind::Permanent,

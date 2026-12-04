@@ -1,15 +1,16 @@
 pub(crate) mod chain_parameters;
 
 use crate::page_group::next_page_group::StorageItemNextPageGroup;
-use crate::page_group::page_group_header::StorageItemPageGroupHeader;
+use crate::page_group::page_group_header::PageGroupHeaderPrefix;
 use crate::page_group::permanent::chain_parameters::StorageItemPermanentChainParameters;
 use crate::page_group::slice::StorageItemSlice;
+use crate::page_group::temporary::page_group_header::BaseBlockPageOffset;
 use crate::storage_backend_adapter::PageGroupKind;
 use crate::storage_backend_adapter::storage_item::fields::{
     FieldsReader, FieldsWriter, StorageItemFields,
 };
 use crate::storage_backend_adapter::storage_item::{
-    StorageItem, StorageItemError, UniqueStorageItem,
+    StorageItem, StorageItemError, StorageItemLink, UniqueStorageItem,
 };
 use ab_core_primitives::segments::{SegmentHeader, SuperSegmentHeader};
 
@@ -42,7 +43,8 @@ const impl TryFrom<u8> for StorageItemPermanentVariant {
 /// Storage items of permanent page groups, which are never freed
 #[derive(Debug)]
 pub(crate) enum StorageItemPermanent {
-    PageGroupHeader(StorageItemPageGroupHeader),
+    /// Header of a permanent page group, which is the prefix alone
+    PageGroupHeader(PageGroupHeaderPrefix),
     /// Chain parameters, the first storage item after the header of the first page group
     ChainParameters(StorageItemPermanentChainParameters),
     /// A page of segment headers
@@ -90,7 +92,7 @@ impl StorageItem for StorageItemPermanent {
 
         Ok(match variant {
             StorageItemPermanentVariant::PageGroupHeader => {
-                Self::PageGroupHeader(StorageItemPageGroupHeader::read_fields(reader)?)
+                Self::PageGroupHeader(PageGroupHeaderPrefix::read_fields(reader)?)
             }
             StorageItemPermanentVariant::ChainParameters => {
                 Self::ChainParameters(StorageItemPermanentChainParameters::read_fields(reader)?)
@@ -112,8 +114,12 @@ impl UniqueStorageItem for StorageItemPermanent {
     const PAGE_GROUP_KIND: PageGroupKind = PageGroupKind::Permanent;
 
     #[inline(always)]
-    fn from_page_group_header(page_group_header: StorageItemPageGroupHeader) -> Self {
-        Self::PageGroupHeader(page_group_header)
+    fn from_page_group_header(
+        prefix: PageGroupHeaderPrefix,
+        _committed_link: StorageItemLink,
+        _base_block_page_offset: BaseBlockPageOffset,
+    ) -> Self {
+        Self::PageGroupHeader(prefix)
     }
 
     #[inline(always)]
@@ -122,12 +128,8 @@ impl UniqueStorageItem for StorageItemPermanent {
     }
 
     #[inline(always)]
-    fn as_page_group_header(&self) -> Option<&StorageItemPageGroupHeader> {
-        if let Self::PageGroupHeader(page_group_header) = self {
-            Some(page_group_header)
-        } else {
-            None
-        }
+    fn is_page_group_header(&self) -> bool {
+        matches!(self, Self::PageGroupHeader(_))
     }
 
     #[inline(always)]
@@ -140,7 +142,7 @@ impl UniqueStorageItem for StorageItemPermanent {
     }
 
     #[inline(always)]
-    fn is_commit(&self) -> bool {
-        false
+    fn committed_link(&self) -> Option<StorageItemLink> {
+        None
     }
 }

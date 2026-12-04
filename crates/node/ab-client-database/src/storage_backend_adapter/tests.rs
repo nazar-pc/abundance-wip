@@ -1,9 +1,12 @@
 use crate::page_group::next_page_group::StorageItemNextPageGroup;
-use crate::page_group::page_group_header::{DatabaseParameters, StorageItemPageGroupHeader};
+use crate::page_group::page_group_header::{DatabaseParameters, PageGroupHeaderPrefix};
 use crate::page_group::permanent::StorageItemPermanent;
 use crate::page_group::slice::StorageItemSlice;
 use crate::page_group::temporary::StorageItemTemporary;
 use crate::page_group::temporary::commit::StorageItemTemporaryCommit;
+use crate::page_group::temporary::page_group_header::{
+    BaseBlockPageOffset, StorageItemTemporaryPageGroupHeader,
+};
 use crate::storage_backend::{ClientDatabaseStorageBackend, OwnedPages};
 use crate::storage_backend_adapter::log::LogStream;
 use crate::storage_backend_adapter::storage_item::fields::{FieldsReader, FieldsWriter};
@@ -82,33 +85,84 @@ where
     link
 }
 
-/// Page group header at `page_offset` with the link to the storage item in front of it
+/// Write the header of a page group of the kind of its prefix at `page_offset`, with
+/// `sequence_number` and linking to the storage item `previous_link` links to, bypassing the
+/// storage backend adapter. The rest of `header` is only written for a temporary page group.
+/// Returns the link to the header.
+fn write_page_group_header_at(
+    storage_backend: &MemoryStorageBackend,
+    page_offset: u32,
+    sequence_number: u64,
+    header: StorageItemTemporaryPageGroupHeader,
+    previous_link: StorageItemLink,
+) -> StorageItemLink {
+    match header.prefix.page_group_kind {
+        PageGroupKind::Permanent => write_storage_item_at(
+            storage_backend,
+            page_offset,
+            sequence_number,
+            StorageItemPermanent::PageGroupHeader(header.prefix),
+            previous_link,
+        ),
+        PageGroupKind::Temporary => write_storage_item_at(
+            storage_backend,
+            page_offset,
+            sequence_number,
+            StorageItemTemporary::PageGroupHeader(header),
+            previous_link,
+        ),
+    }
+}
+
+/// Temporary page group header with `prefix` and no committed permanent storage item or base block,
+/// the rest of a permanent page group header is ignored by [`write_page_group_header_at()`]
+fn page_group_header(prefix: PageGroupHeaderPrefix) -> StorageItemTemporaryPageGroupHeader {
+    StorageItemTemporaryPageGroupHeader {
+        prefix,
+        committed_link: StorageItemLink::NONE,
+        base_block_page_offset: BaseBlockPageOffset::NONE,
+    }
+}
+
+/// Page group header of either kind at `page_offset` with the link to the storage item in front of
+/// it, the header of a permanent page group is returned as [`page_group_header()`] of its prefix
 fn read_page_group_header(
     storage_backend: &MemoryStorageBackend,
     page_offset: u32,
 ) -> (
-    StorageItemContainer<StorageItemPageGroupHeader>,
+    StorageItemContainer<StorageItemTemporaryPageGroupHeader>,
     StorageItemLink,
 ) {
     let (result, page) = block_on(storage_backend.read(OwnedPages::EMPTY, 1, page_offset)).unwrap();
     result.unwrap();
     let storage_item = EncodedStorageItem::read_from_pages(&page.into_shared()).unwrap();
     let previous_link = storage_item.previous_link;
-    let StorageItemContainer {
-        sequence_number,
-        storage_item: StorageItemPermanent::PageGroupHeader(page_group_header),
-    } = storage_item.decode().unwrap()
-    else {
-        panic!("Not a page group header");
+    let prefix = storage_item
+        .decode_page_group_header_prefix()
+        .unwrap()
+        .unwrap();
+    let container = match prefix.page_group_kind {
+        PageGroupKind::Permanent => StorageItemContainer {
+            sequence_number: storage_item.sequence_number,
+            storage_item: page_group_header(prefix),
+        },
+        PageGroupKind::Temporary => {
+            let StorageItemContainer {
+                sequence_number,
+                storage_item: StorageItemTemporary::PageGroupHeader(header),
+            } = storage_item.decode().unwrap()
+            else {
+                panic!("Not a page group header");
+            };
+
+            StorageItemContainer {
+                sequence_number,
+                storage_item: header,
+            }
+        }
     };
 
-    (
-        StorageItemContainer {
-            sequence_number,
-            storage_item: page_group_header,
-        },
-        previous_link,
-    )
+    (container, previous_link)
 }
 
 /// Replace the page group header at `page_offset` with the one `modify` makes of it, keeping the
@@ -118,17 +172,16 @@ fn modify_page_group_header<Modify>(
     page_offset: u32,
     modify: Modify,
 ) where
-    Modify: FnOnce(&mut StorageItemContainer<StorageItemPageGroupHeader>),
+    Modify: FnOnce(&mut StorageItemContainer<StorageItemTemporaryPageGroupHeader>),
 {
     let (mut container, previous_link) = read_page_group_header(storage_backend, page_offset);
     modify(&mut container);
 
-    // Page group headers are the same in page groups of both kinds
-    write_storage_item_at(
+    write_page_group_header_at(
         storage_backend,
         page_offset,
         container.sequence_number,
-        StorageItemPermanent::PageGroupHeader(container.storage_item),
+        container.storage_item,
         previous_link,
     );
 }
@@ -141,7 +194,7 @@ fn open_rejects_page_group_size_larger_than_storage_backend() {
         MemoryStorageBackend::with_size(2 * page_group_size.get(), page_group_size);
     let num_pages = storage_backend.num_pages();
     modify_page_group_header(&storage_backend, 0, |container| {
-        container.storage_item.page_group_size = num_pages + 1;
+        container.storage_item.prefix.page_group_size = num_pages + 1;
     });
 
     let result = open_database_with_options(database_options(&storage_backend));
@@ -163,12 +216,12 @@ fn open_rejects_page_group_size_larger_than_storage_backend() {
 
 #[test]
 fn open_rejects_invalid_first_page_group_header() {
-    let open_with_first_page_group_header = |modify: fn(&mut StorageItemPageGroupHeader)| {
+    let open_with_first_page_group_header = |modify: fn(&mut PageGroupHeaderPrefix)| {
         let page_group_size = NonZeroU32::new(4).unwrap();
         let storage_backend =
             MemoryStorageBackend::with_size(2 * page_group_size.get(), page_group_size);
         modify_page_group_header(&storage_backend, 0, |container| {
-            modify(&mut container.storage_item);
+            modify(&mut container.storage_item.prefix);
         });
         open_database_with_options(database_options(&storage_backend)).err()
     };
@@ -225,10 +278,12 @@ fn first_page_group_header_that_does_not_start_a_log_is_not_a_formatted_database
         // Link to a storage item in front of it, which is the header itself
         |storage_backend| {
             let (container, previous_link) = read_page_group_header(storage_backend, 0);
-            let page_group_header = StorageItemPermanent::PageGroupHeader(container.storage_item);
+            let page_group_header =
+                StorageItemPermanent::PageGroupHeader(container.storage_item.prefix);
             let link =
                 write_storage_item_at(storage_backend, 0, 0, page_group_header, previous_link);
-            let page_group_header = StorageItemPermanent::PageGroupHeader(container.storage_item);
+            let page_group_header =
+                StorageItemPermanent::PageGroupHeader(container.storage_item.prefix);
             write_storage_item_at(storage_backend, 0, 0, page_group_header, link);
         },
     ];
@@ -267,7 +322,7 @@ fn chain_parameters_that_do_not_link_to_the_first_page_group_header_are_not_acce
             &storage_backend,
             0,
             0,
-            StorageItemPermanent::PageGroupHeader(container.storage_item),
+            StorageItemPermanent::PageGroupHeader(container.storage_item.prefix),
             previous_link,
         );
         let chain_parameters_link = write_storage_item_at(
@@ -281,13 +336,14 @@ fn chain_parameters_that_do_not_link_to_the_first_page_group_header_are_not_acce
                 StorageItemLink::NONE
             },
         );
-        let mut temporary_header = container.storage_item;
-        temporary_header.page_group_kind = PageGroupKind::Temporary;
-        let temporary_header_link = write_storage_item_at(
+        let temporary_header_link = write_page_group_header_at(
             &storage_backend,
             page_group_size.get(),
             0,
-            StorageItemTemporary::PageGroupHeader(temporary_header),
+            page_group_header(PageGroupHeaderPrefix {
+                page_group_kind: PageGroupKind::Temporary,
+                ..container.storage_item.prefix
+            }),
             StorageItemLink::NONE,
         );
         write_storage_item_at(
@@ -314,7 +370,7 @@ fn open_rejects_page_group_size_exceeding_buffer_capacity() {
     // Storage backend is large enough, but the page group doesn't fit into a buffer for reading it
     let first_page = storage_item_pages(
         0,
-        StorageItemPermanent::PageGroupHeader(StorageItemPageGroupHeader {
+        StorageItemPermanent::PageGroupHeader(PageGroupHeaderPrefix {
             database_id: DatabaseId::new([1; _]),
             database_version: DATABASE_VERSION,
             page_group_kind: PageGroupKind::Permanent,
@@ -688,21 +744,23 @@ fn page_group_header_that_does_not_continue_the_log_or_is_foreign_ends_the_log()
     // database ID, database version, page group size or page group kind, as if it was left there
     // by another database. The header still links to the next page group entry, the log ends
     // there and writing continues in page group 2 with a new header.
-    let modifications: [fn(&mut StorageItemContainer<StorageItemPageGroupHeader>); _] = [
+    let modifications: [fn(&mut StorageItemContainer<StorageItemTemporaryPageGroupHeader>); _] = [
         |container| {
             container.sequence_number += 1;
         },
         |container| {
-            container.storage_item.database_id = DatabaseId::new([1; _]);
+            container.storage_item.prefix.database_id = DatabaseId::new([1; _]);
         },
         |container| {
-            container.storage_item.database_version += 1;
+            container.storage_item.prefix.database_version += 1;
         },
         |container| {
-            container.storage_item.page_group_size *= 2;
+            container.storage_item.prefix.page_group_size *= 2;
         },
+        // A permanent header where the temporary log continues ends the log once its prefix is
+        // read, without its temporary part being decoded
         |container| {
-            container.storage_item.page_group_kind = PageGroupKind::Permanent;
+            container.storage_item.prefix.page_group_kind = PageGroupKind::Permanent;
         },
     ];
     for (index, modify) in modifications.into_iter().enumerate() {
@@ -752,8 +810,11 @@ fn page_group_header_that_does_not_continue_the_log_or_is_foreign_ends_the_log()
             "Modification {index}"
         );
         assert_eq!(
-            StorageItemPageGroupHeader {
-                nonce: expected_container.storage_item.nonce,
+            StorageItemTemporaryPageGroupHeader {
+                prefix: PageGroupHeaderPrefix {
+                    nonce: expected_container.storage_item.prefix.nonce,
+                    ..container.storage_item.prefix
+                },
                 ..container.storage_item
             },
             expected_container.storage_item,
@@ -1226,13 +1287,12 @@ fn free_page_groups_are_reused_oldest_first() {
         ),
         (6, other_database_parameters, PageGroupKind::Temporary, 1),
     ] {
-        // Page group headers are the same in page groups of both kinds
-        write_storage_item_at(
+        write_page_group_header_at(
             &storage_backend,
             page_group_index * page_group_size.get(),
             sequence_number,
-            StorageItemPermanent::PageGroupHeader(
-                StorageItemPageGroupHeader::new(database_parameters, page_group_kind).unwrap(),
+            page_group_header(
+                PageGroupHeaderPrefix::new(database_parameters, page_group_kind).unwrap(),
             ),
             StorageItemLink::NONE,
         );
@@ -1456,6 +1516,49 @@ fn every_permanent_storage_item_is_followed_by_its_commit() {
             Some(permanent_links[1]),
             None,
             Some(permanent_links[2])
+        ]
+    );
+}
+
+#[test]
+fn temporary_page_group_headers_record_the_last_committed_permanent_storage_item() {
+    // Chain parameters `A` and `B` follow the first chain parameters, the commit of `B` is written
+    // in the same write as the header in front of it (`H` is the page group header, `C` is a
+    // commit, `N` is the next page group entry, `S` is a segment header):
+    //
+    // page group 1: H (nothing committed), C (first chain parameters), C (A), N
+    // page group 2: H (A), S, S, N
+    // page group 4: H (A), C (B), S, N
+    // page group 5: H (B), S
+    let page_group_size = NonZeroU32::new(4).unwrap();
+    let storage_backend =
+        MemoryStorageBackend::with_size(6 * page_group_size.get(), page_group_size);
+    let (mut storage_backend_adapter, _storage_items) =
+        open_storage_backend_adapter(&storage_backend);
+    write_one_page_storage_item(&mut storage_backend_adapter, PageGroupKind::Permanent);
+    for _ in 0..2 {
+        write_one_page_storage_item(&mut storage_backend_adapter, PageGroupKind::Temporary);
+    }
+    write_one_page_storage_item(&mut storage_backend_adapter, PageGroupKind::Permanent);
+    for _ in 0..2 {
+        write_one_page_storage_item(&mut storage_backend_adapter, PageGroupKind::Temporary);
+    }
+    drop(storage_backend_adapter);
+
+    let (permanent_links, _temporary_storage_items) = read_logs(&storage_backend);
+    let committed_links = [1, 2, 4, 5].map(|page_group_index| {
+        read_page_group_header(&storage_backend, page_group_index * page_group_size.get())
+            .0
+            .storage_item
+            .committed_link
+    });
+    assert_eq!(
+        committed_links,
+        [
+            StorageItemLink::NONE,
+            permanent_links[1],
+            permanent_links[1],
+            permanent_links[2]
         ]
     );
 }

@@ -1,19 +1,23 @@
 pub(crate) mod block;
 pub(crate) mod commit;
+pub(crate) mod page_group_header;
 pub(crate) mod shard_max_local_segment_indices;
 
 use crate::page_group::next_page_group::StorageItemNextPageGroup;
-use crate::page_group::page_group_header::StorageItemPageGroupHeader;
+use crate::page_group::page_group_header::PageGroupHeaderPrefix;
 use crate::page_group::slice::StorageItemSlice;
 use crate::page_group::temporary::block::StorageItemTemporaryBlock;
 use crate::page_group::temporary::commit::StorageItemTemporaryCommit;
+use crate::page_group::temporary::page_group_header::{
+    BaseBlockPageOffset, StorageItemTemporaryPageGroupHeader,
+};
 use crate::page_group::temporary::shard_max_local_segment_indices::ShardMaxLocalSegmentIndex;
 use crate::storage_backend_adapter::PageGroupKind;
 use crate::storage_backend_adapter::storage_item::fields::{
     FieldsReader, FieldsWriter, StorageItemFields,
 };
 use crate::storage_backend_adapter::storage_item::{
-    StorageItem, StorageItemError, UniqueStorageItem,
+    StorageItem, StorageItemError, StorageItemLink, UniqueStorageItem,
 };
 use ab_core_primitives::segments::{SegmentHeader, SuperSegmentHeader};
 
@@ -53,7 +57,7 @@ const impl TryFrom<u8> for StorageItemTemporaryVariant {
 /// Storage items of temporary page groups, which are freed once outdated
 #[derive(Debug)]
 pub(crate) enum StorageItemTemporary {
-    PageGroupHeader(StorageItemPageGroupHeader),
+    PageGroupHeader(StorageItemTemporaryPageGroupHeader),
     Block(StorageItemTemporaryBlock),
     /// Segment headers that don't fill a page yet
     SegmentHeaders(StorageItemSlice<SegmentHeader>),
@@ -110,7 +114,7 @@ impl StorageItem for StorageItemTemporary {
 
         Ok(match variant {
             StorageItemTemporaryVariant::PageGroupHeader => {
-                Self::PageGroupHeader(StorageItemPageGroupHeader::read_fields(reader)?)
+                Self::PageGroupHeader(StorageItemTemporaryPageGroupHeader::read_fields(reader)?)
             }
             StorageItemTemporaryVariant::Block => {
                 Self::Block(StorageItemTemporaryBlock::read_fields(reader)?)
@@ -138,8 +142,16 @@ impl UniqueStorageItem for StorageItemTemporary {
     const PAGE_GROUP_KIND: PageGroupKind = PageGroupKind::Temporary;
 
     #[inline(always)]
-    fn from_page_group_header(page_group_header: StorageItemPageGroupHeader) -> Self {
-        Self::PageGroupHeader(page_group_header)
+    fn from_page_group_header(
+        prefix: PageGroupHeaderPrefix,
+        committed_link: StorageItemLink,
+        base_block_page_offset: BaseBlockPageOffset,
+    ) -> Self {
+        Self::PageGroupHeader(StorageItemTemporaryPageGroupHeader {
+            prefix,
+            committed_link,
+            base_block_page_offset,
+        })
     }
 
     #[inline(always)]
@@ -148,12 +160,8 @@ impl UniqueStorageItem for StorageItemTemporary {
     }
 
     #[inline(always)]
-    fn as_page_group_header(&self) -> Option<&StorageItemPageGroupHeader> {
-        if let Self::PageGroupHeader(page_group_header) = self {
-            Some(page_group_header)
-        } else {
-            None
-        }
+    fn is_page_group_header(&self) -> bool {
+        matches!(self, Self::PageGroupHeader(_))
     }
 
     #[inline(always)]
@@ -166,7 +174,11 @@ impl UniqueStorageItem for StorageItemTemporary {
     }
 
     #[inline(always)]
-    fn is_commit(&self) -> bool {
-        matches!(self, Self::Commit(_))
+    fn committed_link(&self) -> Option<StorageItemLink> {
+        if let Self::Commit(commit) = self {
+            Some(commit.link)
+        } else {
+            None
+        }
     }
 }

@@ -17,10 +17,14 @@ pub(crate) struct DatabaseParameters {
     pub(crate) page_group_size: u32,
 }
 
-/// The first storage item of every page group
+/// Prefix of the header of a page group of either kind, the header of a permanent page group is the
+/// prefix alone.
+///
+/// The header is the first storage item of every page group. It is read before the kind of its page
+/// group is known, so the prefix is its first field in page groups of both kinds.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, TrivialType)]
 #[repr(C)]
-pub(crate) struct StorageItemPageGroupHeader {
+pub(crate) struct PageGroupHeaderPrefix {
     /// Database ID.
     ///
     /// Must be the same for all pages in a database.
@@ -40,7 +44,7 @@ pub(crate) struct StorageItemPageGroupHeader {
     pub(crate) nonce: [u8; 16],
 }
 
-impl StorageItemFields for StorageItemPageGroupHeader {
+impl StorageItemFields for PageGroupHeaderPrefix {
     #[inline(always)]
     fn write_fields<Writer>(&self, writer: &mut Writer) -> Result<(), Writer::Error>
     where
@@ -55,8 +59,8 @@ impl StorageItemFields for StorageItemPageGroupHeader {
     }
 }
 
-impl StorageItemPageGroupHeader {
-    /// Create a header of a page group of `page_group_kind` with a new random nonce
+impl PageGroupHeaderPrefix {
+    /// Create a header prefix of a page group of `page_group_kind` with a new random nonce
     pub(crate) fn new(
         database_parameters: DatabaseParameters,
         page_group_kind: PageGroupKind,
@@ -79,7 +83,7 @@ impl StorageItemPageGroupHeader {
         })
     }
 
-    /// Parameters of the database this header belongs to
+    /// Parameters of the database the header belongs to
     pub(crate) fn database_parameters(&self) -> DatabaseParameters {
         DatabaseParameters {
             database_id: self.database_id,

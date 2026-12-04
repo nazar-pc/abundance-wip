@@ -7,8 +7,11 @@ pub(crate) mod temporary;
 use crate::page_group::permanent::StorageItemPermanentVariant;
 use crate::page_group::temporary::StorageItemTemporaryVariant;
 
-// Page group headers and next page group entries are shared by page groups of both kinds, a header
-// is read before its page group kind is known
+/// Variant of page group headers in page groups of both kinds
+pub(crate) const PAGE_GROUP_HEADER_VARIANT: u8 = StorageItemPermanentVariant::PageGroupHeader as u8;
+
+// Page group headers and next page group entries have the same variants in page groups of both
+// kinds, a header is read before its page group kind is known
 const {
     assert!(
         StorageItemPermanentVariant::PageGroupHeader as u8

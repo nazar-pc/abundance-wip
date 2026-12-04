@@ -13,12 +13,14 @@ pub(crate) mod fields;
 #[cfg(test)]
 mod tests;
 
+use crate::page_group::PAGE_GROUP_HEADER_VARIANT;
 use crate::page_group::next_page_group::StorageItemNextPageGroup;
-use crate::page_group::page_group_header::StorageItemPageGroupHeader;
+use crate::page_group::page_group_header::PageGroupHeaderPrefix;
+use crate::page_group::temporary::page_group_header::BaseBlockPageOffset;
 use crate::storage_backend::{OwnedPages, SharedPages};
 use crate::storage_backend_adapter::PageGroupKind;
 use crate::storage_backend_adapter::storage_item::fields::{
-    AppendingFieldsWriter, CountingFieldsWriter, FieldsReader, FieldsWriter,
+    AppendingFieldsWriter, CountingFieldsWriter, FieldsReader, FieldsWriter, StorageItemFields,
 };
 use ab_aligned_buffer::alignment::{Align16, Align4096, Alignment};
 use ab_aligned_buffer::reader::ReadError;
@@ -38,7 +40,7 @@ pub(crate) struct StorageItemLink([u8; 16]);
 
 impl StorageItemLink {
     /// Link of the header of the first page group of each log, which has no storage item before it
-    pub(super) const NONE: Self = Self([0; _]);
+    pub(crate) const NONE: Self = Self([0; _]);
 
     /// Link to the storage item with `descriptor_checksum`
     fn new(descriptor_checksum: &Blake3Hash) -> Self {
@@ -209,20 +211,29 @@ pub(crate) trait UniqueStorageItem: StorageItem {
     /// Kind of page groups this storage item is stored in
     const PAGE_GROUP_KIND: PageGroupKind;
 
-    /// Page group header as a storage item of this kind
-    fn from_page_group_header(page_group_header: StorageItemPageGroupHeader) -> Self;
+    /// Page group header with `prefix` as a storage item of this kind.
+    ///
+    /// Only headers of temporary page groups store `committed_link` and `base_block_page_offset`,
+    /// see [`StorageItemTemporaryPageGroupHeader`].
+    ///
+    /// [`StorageItemTemporaryPageGroupHeader`]: crate::page_group::temporary::page_group_header::StorageItemTemporaryPageGroupHeader
+    fn from_page_group_header(
+        prefix: PageGroupHeaderPrefix,
+        committed_link: StorageItemLink,
+        base_block_page_offset: BaseBlockPageOffset,
+    ) -> Self;
 
     /// Next page group entry as a storage item of this kind
     fn from_next_page_group(next_page_group: StorageItemNextPageGroup) -> Self;
 
-    /// Page group header if this storage item is one
-    fn as_page_group_header(&self) -> Option<&StorageItemPageGroupHeader>;
+    /// Whether this storage item is a page group header
+    fn is_page_group_header(&self) -> bool;
 
     /// Next page group entry if this storage item is one
     fn as_next_page_group(&self) -> Option<&StorageItemNextPageGroup>;
 
-    /// Whether this storage item is a commit
-    fn is_commit(&self) -> bool;
+    /// Link to the permanent storage item this storage item commits if it is a commit
+    fn committed_link(&self) -> Option<StorageItemLink>;
 }
 
 /// What is known about a storage item before it is written
@@ -398,6 +409,19 @@ impl EncodedStorageItem {
             storage_item,
             num_pages: reader.position().div_ceil(SharedPages::ALIGN),
         })
+    }
+
+    /// Decode the prefix of the page group header, which is the first field of page group headers
+    /// of both kinds, without decoding the rest. Returns `None` if the storage item is not a page
+    /// group header.
+    pub(super) fn decode_page_group_header_prefix(
+        &self,
+    ) -> Result<Option<PageGroupHeaderPrefix>, StorageItemError> {
+        if self.variant != PAGE_GROUP_HEADER_VARIANT {
+            return Ok(None);
+        }
+
+        PageGroupHeaderPrefix::read_fields(&mut FieldsReader::new(&self.storage_item)?).map(Some)
     }
 
     /// Decode fields of the storage item.

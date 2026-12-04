@@ -4,10 +4,11 @@ pub(crate) mod storage_item;
 mod tests;
 
 use crate::page_group::next_page_group::StorageItemNextPageGroup;
-use crate::page_group::page_group_header::{DatabaseParameters, StorageItemPageGroupHeader};
+use crate::page_group::page_group_header::{DatabaseParameters, PageGroupHeaderPrefix};
 use crate::page_group::permanent::StorageItemPermanent;
 use crate::page_group::temporary::StorageItemTemporary;
 use crate::page_group::temporary::commit::StorageItemTemporaryCommit;
+use crate::page_group::temporary::page_group_header::BaseBlockPageOffset;
 use crate::storage_backend::{
     ClientDatabaseStorageBackend, OwnedPages, SharedPages, StorageBackendError,
 };
@@ -121,6 +122,9 @@ pub(crate) struct StorageBackendAdapter<StorageBackend> {
     free_page_groups: VecDeque<u32>,
     /// Link to the permanent storage item whose commit is not submitted yet
     pending_commit: Option<StorageItemLink>,
+    /// Link to the permanent storage item whose commit is the last one submitted,
+    /// [`StorageItemLink::NONE`] if there is none
+    last_committed_link: StorageItemLink,
     /// Session value of storage items written after [`Self::open()`]
     session_value: SessionValue,
     had_write_failure: bool,
@@ -199,6 +203,7 @@ where
         //  storage items whose commits were freed are still replayed.
         let mut temporary_log_stream =
             LogStream::<_, StorageItemTemporary>::new(&permanent_log_stream).await?;
+        let mut last_committed_link = StorageItemLink::NONE;
         while let Some((arg, _link)) = temporary_log_stream.next().await? {
             let StorageItemTemporary::Commit(StorageItemTemporaryCommit { link }) =
                 arg.storage_item
@@ -211,6 +216,7 @@ where
                 && permanent_link == link
             {
                 storage_item_handler(ReplayedStorageItem::Permanent(permanent_arg))?;
+                last_committed_link = link;
                 continue;
             }
 
@@ -273,6 +279,7 @@ where
             },
             free_page_groups,
             pending_commit: None,
+            last_committed_link,
             session_value,
             had_write_failure: false,
         })
@@ -307,7 +314,7 @@ where
 
         let container = StorageItemContainer {
             sequence_number: 0,
-            storage_item: StorageItemPermanent::PageGroupHeader(StorageItemPageGroupHeader::new(
+            storage_item: StorageItemPermanent::PageGroupHeader(PageGroupHeaderPrefix::new(
                 DatabaseParameters {
                     database_id: DatabaseId::new({
                         let mut id = [0; 32];
@@ -418,9 +425,9 @@ where
         OnSubmitted: FnOnce(),
     {
         debug_assert!(
-            storage_item.as_page_group_header().is_none()
+            !storage_item.is_page_group_header()
                 && storage_item.as_next_page_group().is_none()
-                && !storage_item.is_commit(),
+                && storage_item.committed_link().is_none(),
             "Page group headers, next page group entries and commits are written by the adapter \
             itself"
         );
@@ -573,8 +580,10 @@ where
             Some(StorageItemContainer {
                 sequence_number: log_end.next_sequence_number,
                 storage_item: SI::from_page_group_header(
-                    StorageItemPageGroupHeader::new(self.database_parameters, page_group_kind)
+                    PageGroupHeaderPrefix::new(self.database_parameters, page_group_kind)
                         .map_err(io::Error::other)?,
+                    self.last_committed_link,
+                    BaseBlockPageOffset::NONE,
                 ),
             })
         } else {
@@ -635,7 +644,8 @@ where
             }
         };
         self.log_ends[page_group_kind].last_link = link;
-        if container.storage_item.is_commit() {
+        if let Some(committed_link) = container.storage_item.committed_link() {
+            self.last_committed_link = committed_link;
             self.pending_commit = None;
         } else if page_group_kind == PageGroupKind::Permanent
             && container.storage_item.as_next_page_group().is_none()
