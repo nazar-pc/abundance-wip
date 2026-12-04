@@ -88,34 +88,34 @@ impl PageGroupHeaderInfo {
     }
 }
 
-/// Read the header in the first page of each page group of `page_group_indices`.
+/// Read the header in the first page of every page group of the database with
+/// `database_parameters`.
 ///
-/// Returns each page group index with its header, `None` for a page group that was never used, was
-/// used by another database than the one with `database_parameters` or doesn't start with an intact
-/// header. Read errors are returned. Headers are not checked to continue a log.
-pub(super) async fn read_page_group_headers<StorageBackend, PageGroupIndices>(
+/// Returns the header of each page group by its index, `None` for a page group that was never used,
+/// was used by another database or doesn't start with an intact header. Read errors are returned.
+/// Headers are not checked to continue a log.
+pub(super) async fn read_page_group_headers<StorageBackend>(
     storage_backend: &StorageBackend,
     database_parameters: DatabaseParameters,
-    page_group_indices: PageGroupIndices,
-) -> Result<Vec<(u32, Option<PageGroupHeaderInfo>)>, ClientDatabaseError>
+) -> Result<Vec<Option<PageGroupHeaderInfo>>, ClientDatabaseError>
 where
     StorageBackend: ClientDatabaseStorageBackend,
-    PageGroupIndices: Iterator<Item = u32>,
 {
+    let page_group_size = database_parameters.page_group_size;
+    let num_page_groups = storage_backend.num_pages() / page_group_size;
     let mut headers = Vec::new();
     let mut buffer = OwnedPages::EMPTY;
-    for page_group_index in page_group_indices {
+    for page_group_index in 0..num_page_groups {
         let page = read_pages(
             storage_backend,
             buffer,
             1,
-            page_group_index * database_parameters.page_group_size,
+            page_group_index * page_group_size,
         )
         .await?
         .into_shared();
 
-        let maybe_header = PageGroupHeaderInfo::read(&page, database_parameters);
-        headers.push((page_group_index, maybe_header));
+        headers.push(PageGroupHeaderInfo::read(&page, database_parameters));
         buffer = reclaim_buffer(page);
     }
 
@@ -176,10 +176,16 @@ where
             return Err(ClientDatabaseError::NonPermanentFirstPageGroup);
         }
 
-        let mut log_stream = Self::new_unread(storage_backend, database_parameters);
-        log_stream.log_end.next_sequence_number = 1;
-        log_stream.log_end.last_link = link;
-        log_stream.log_end.inner_next_page_offset = num_pages;
+        let mut log_stream = Self::new_unread(
+            storage_backend,
+            database_parameters,
+            LogEnd {
+                next_sequence_number: 1,
+                last_link: link,
+                page_group_index: PageGroupKind::Permanent.first_page_group_index(),
+                inner_next_page_offset: num_pages,
+            },
+        );
         log_stream.maybe_pages = Some(
             read_pages(
                 storage_backend,
@@ -206,6 +212,12 @@ where
         let mut log_stream = Self::new_unread(
             permanent_log_stream.storage_backend,
             permanent_log_stream.database_parameters,
+            LogEnd {
+                next_sequence_number: 0,
+                last_link: StorageItemLink::NONE,
+                page_group_index: PageGroupKind::Temporary.first_page_group_index(),
+                inner_next_page_offset: 0,
+            },
         );
         // A storage backend with a single page group doesn't have the first temporary page group
         if log_stream.log_end.page_group_index < log_stream.num_page_groups {
@@ -221,20 +233,12 @@ where
     StorageBackend: ClientDatabaseStorageBackend,
     SI: UniqueStorageItem,
 {
-    /// Create a stream of the log that starts in the first page group of its kind, without reading
-    /// anything yet
+    /// Create a stream of the log that continues at `log_end`, without reading anything yet
     fn new_unread(
         storage_backend: &'a StorageBackend,
         database_parameters: DatabaseParameters,
+        log_end: LogEnd,
     ) -> Self {
-        let page_group_index = SI::PAGE_GROUP_KIND.first_page_group_index();
-        let log_end = LogEnd {
-            next_sequence_number: 0,
-            last_link: StorageItemLink::NONE,
-            page_group_index,
-            inner_next_page_offset: 0,
-        };
-
         Self {
             storage_backend,
             database_parameters,
@@ -242,7 +246,7 @@ where
             log_end,
             log_end_before_last_entry: log_end,
             maybe_pages: None,
-            page_group_indices: vec![page_group_index],
+            page_group_indices: vec![log_end.page_group_index],
             storage_item: PhantomData,
         }
     }

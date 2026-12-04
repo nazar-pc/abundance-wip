@@ -196,6 +196,9 @@ where
     {
         let mut permanent_log_stream =
             LogStream::<_, StorageItemPermanent>::new(&storage_backend).await?;
+        let database_parameters = permanent_log_stream.database_parameters();
+        let page_group_headers =
+            read_page_group_headers(&storage_backend, database_parameters).await?;
         // TODO: Once temporary page groups are freed, the temporary log no longer starts in its
         //  first page group. Where it starts has to be recorded, since freed page groups keep
         //  valid headers. The header of a temporary page group needs the link to the last
@@ -227,7 +230,6 @@ where
             break;
         }
 
-        let database_parameters = permanent_log_stream.database_parameters();
         let (permanent_log_end, mut used_page_groups) = permanent_log_stream.finish();
         let (temporary_log_end, temporary_page_groups) = temporary_log_stream.finish();
         used_page_groups.extend(temporary_page_groups);
@@ -238,19 +240,17 @@ where
         {
             return Err(ClientDatabaseError::PageGroupUsedMoreThanOnce { page_group_index });
         }
-        let num_page_groups = storage_backend.num_pages() / database_parameters.page_group_size;
-        let mut free_page_groups = read_page_group_headers(
-            &storage_backend,
-            database_parameters,
-            (0..num_page_groups).filter(|page_group_index| {
+        let mut free_page_groups = page_group_headers
+            .iter()
+            .zip(0..)
+            .filter(|(_maybe_header, page_group_index)| {
                 used_page_groups.binary_search(page_group_index).is_err()
-            }),
-        )
-        .await?;
+            })
+            .collect::<Vec<_>>();
         // `None` is in front of any sequence number, so page groups without a temporary header go
         // first. Temporary headers at or above the next sequence number of the temporary log are
         // left from a tail of the log that was cut off after a crash and go first too.
-        free_page_groups.sort_unstable_by_key(|&(page_group_index, maybe_header)| {
+        free_page_groups.sort_unstable_by_key(|&(maybe_header, page_group_index)| {
             let maybe_sequence_number = maybe_header.and_then(|header| {
                 (header.page_group_kind == PageGroupKind::Temporary
                     && header.sequence_number < temporary_log_end.next_sequence_number)
@@ -261,7 +261,7 @@ where
         });
         let free_page_groups = free_page_groups
             .into_iter()
-            .map(|(page_group_index, _maybe_header)| page_group_index)
+            .map(|(_maybe_header, page_group_index)| page_group_index)
             .collect();
 
         let session_value = SessionValue::random()
