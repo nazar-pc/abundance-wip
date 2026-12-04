@@ -2657,37 +2657,6 @@ fn crash_and_reopen_while_freeing(
     )
 }
 
-/// Indices of writes of next page group entries of the temporary log among `writes` of
-/// [`crash_and_reopen_while_freeing()`]
-fn next_page_group_writes(writes: &[(u32, u32)]) -> Vec<usize> {
-    // The permanent log stays in the first page group, a block takes a single page
-    writes
-        .iter()
-        .enumerate()
-        .filter(|&(_write_index, &(page_offset, _num_pages))| {
-            page_offset % FREEING_PAGE_GROUP_SIZE == FREEING_PAGE_GROUP_SIZE.get() - 1
-        })
-        .map(|(write_index, _write)| write_index)
-        .collect()
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "Reopening is safe code, too slow under Miri")]
-fn temporary_page_group_header_not_linked_to_falls_back_to_the_previous_one() {
-    // The write of the last next page group entry of the temporary log is lost, while the header of
-    // the page group it names, which records a base block, reaches the pages after it. The
-    // temporary log doesn't reach that header, so replay starts over at the base block recorded in
-    // the header of the page group it ends in, as if the process was killed before the lost write.
-    let (_read_without_crash, _storage_backend, _database, writes) =
-        crash_and_reopen_while_freeing(None, None);
-    let write_index = *next_page_group_writes(&writes).last().unwrap();
-
-    assert_eq!(
-        crash_and_reopen_while_freeing(Some((write_index, Fault::Tear { num_pages: 0 })), None).0,
-        crash_and_reopen_while_freeing(None, Some(write_index)).0
-    );
-}
-
 #[test]
 #[cfg_attr(miri, ignore = "Reopening is safe code, too slow under Miri")]
 fn header_left_from_a_tail_cut_off_after_a_crash_does_not_lose_data() {
@@ -2698,8 +2667,16 @@ fn header_left_from_a_tail_cut_off_after_a_crash_does_not_lose_data() {
     // log is left and is the first candidate for where replay starts
     let (_read_without_crash, _storage_backend, _database, writes) =
         crash_and_reopen_while_freeing(None, None);
-    let next_page_group_writes = next_page_group_writes(&writes);
-    let write_index = next_page_group_writes[next_page_group_writes.len() - 3];
+    // Writes to the last page of a page group are next page group entries of the temporary log,
+    // since the permanent log stays in the first page group and a block takes a single page
+    let (write_index, _write) = writes
+        .iter()
+        .enumerate()
+        .filter(|&(_write_index, &(page_offset, _num_pages))| {
+            page_offset % FREEING_PAGE_GROUP_SIZE == FREEING_PAGE_GROUP_SIZE.get() - 1
+        })
+        .nth_back(2)
+        .unwrap();
     let (_read_after_crash, storage_backend, database, writes) =
         crash_and_reopen_while_freeing(Some((write_index, Fault::Tear { num_pages: 0 })), None);
     let tail_page_groups = writes[write_index..]
@@ -2738,6 +2715,101 @@ fn header_left_from_a_tail_cut_off_after_a_crash_does_not_lose_data() {
     assert_consistent_from(&database, oldest_number, reopened_best_number);
     // Nothing above the retention horizon at the best block before reopening is lost
     assert!(oldest_number <= best_number + 4 - RETENTION_DEPTH);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "Reopening many times is safe code, too slow under Miri"
+)]
+fn crash_at_any_write_while_freeing_leaves_consistent_database() {
+    let (read_without_crash, _storage_backend, database, writes) =
+        crash_and_reopen_while_freeing(None, None);
+    // Storage items read when only the writes in front of the write at each index reached the
+    // pages, as if the process was killed right after them
+    let read_after_writes = (0..=writes.len())
+        .map(|num_writes| crash_and_reopen_while_freeing(None, Some(num_writes)).0)
+        .collect::<Vec<_>>();
+    // Replay starts at the base block recorded in the newest page group header, the oldest block
+    // read. The header of its page group is written during the sequence, but not first, so lost
+    // writes have both outcomes below.
+    let base_block_root = read_without_crash
+        .block_and_fork_tip_roots
+        .0
+        .last()
+        .unwrap()[0];
+    let base_page_group_index =
+        persisted_write_location(&database, &base_block_root).page_offset / FREEING_PAGE_GROUP_SIZE;
+    let base_page_group_write_index = writes
+        .iter()
+        .position(|&(page_offset, _num_pages)| {
+            page_offset == base_page_group_index * FREEING_PAGE_GROUP_SIZE.get()
+        })
+        .unwrap();
+    assert_ne!(base_page_group_write_index, 0);
+    drop(database);
+
+    for (write_index, &(page_offset, num_pages)) in writes.iter().enumerate() {
+        // The write is lost while later ones reach the pages, so the log ends in front of it,
+        // unless it is in a page group in front of the page group of the base block recorded in
+        // the newest page group header, which replay starts at then. Page groups are not reused
+        // during the sequence, so these are the writes in front of the header of that page group.
+        // Blocks persisted after reopening are read after reopening again.
+        let (read, storage_backend, database, _writes) =
+            crash_and_reopen_while_freeing(Some((write_index, Fault::Tear { num_pages: 0 })), None);
+        if write_index < base_page_group_write_index {
+            assert_eq!(read, read_without_crash, "Lost write {write_index}");
+        } else {
+            assert_eq!(
+                read, read_after_writes[write_index],
+                "Lost write {write_index}"
+            );
+        }
+        let (best_number, _oldest_number) = best_and_oldest_numbers(&database);
+        let chain = persist_chain(
+            &database,
+            database.best_root(),
+            best_number + 1..=best_number + 4,
+            1,
+        );
+        let database = reopen(database, &storage_backend);
+        let (best_number, oldest_number) = best_and_oldest_numbers(&database);
+        assert_eq!(database.best_root(), chain[0], "Lost write {write_index}");
+        assert_consistent_from(&database, oldest_number, best_number);
+
+        // Only the first page of the write reaches the pages and later writes are lost, so the log
+        // ends in front of the storage item of the write. A write of a single page can't be torn,
+        // stopping right after it is the same. A write of several pages is a page group header with
+        // the storage item after it, and the header may record a later base block than the header
+        // in front of it, then fewer old blocks are replayed. The oldest block replayed is that
+        // base block, which is also the oldest one when the whole write reached the pages.
+        if num_pages > 1 {
+            assert!(page_offset.is_multiple_of(FREEING_PAGE_GROUP_SIZE.get()));
+            let read = crash_and_reopen_while_freeing(
+                Some((write_index, Fault::Tear { num_pages: 1 })),
+                Some(write_index + 1),
+            )
+            .0;
+            let oldest_root = read_after_writes[write_index + 1]
+                .block_and_fork_tip_roots
+                .0
+                .last()
+                .unwrap()[0];
+            let mut expected_read = read_after_writes[write_index].clone();
+            let num_block_offsets = expected_read
+                .block_and_fork_tip_roots
+                .0
+                .iter()
+                .position(|block_roots| block_roots.contains(&oldest_root))
+                .unwrap()
+                + 1;
+            expected_read
+                .block_and_fork_tip_roots
+                .0
+                .truncate(num_block_offsets);
+            assert_eq!(read, expected_read, "Torn write {write_index}");
+        }
+    }
 }
 
 #[test]
