@@ -11,7 +11,9 @@ use crate::page_group::temporary::commit::StorageItemTemporaryCommit;
 use crate::storage_backend::{
     ClientDatabaseStorageBackend, OwnedPages, SharedPages, StorageBackendError,
 };
-use crate::storage_backend_adapter::log::{LogEnd, LogStream, first_page_group_header};
+use crate::storage_backend_adapter::log::{
+    LogEnd, LogStream, first_page_group_header, read_page_group_headers,
+};
 use crate::storage_backend_adapter::storage_item::{
     SessionValue, StorageItem, StorageItemContainer, StorageItemLayout, StorageItemLink,
     UniqueStorageItem,
@@ -108,8 +110,14 @@ pub(crate) struct StorageBackendAdapter<StorageBackend> {
     /// Indices of free page groups.
     ///
     /// Newly freed page groups are added to the back, the oldest freed page groups are pulled from
-    /// the front. [`Self::open()`] puts them in index order, so page groups are reused from the
-    /// start of the storage backend.
+    /// the front, so freed data stays intact as long as possible. [`Self::open()`] puts page
+    /// groups without a temporary header of the database first in index order, then the rest in
+    /// the order of the sequence numbers of their headers.
+    ///
+    /// Sequence numbers are only exact within one run of the log: temporary headers with a
+    /// sequence number at or above the next sequence number of the temporary log are left from a
+    /// tail of the log that was cut off after a crash, their data is junk, so their page groups go
+    /// first too.
     free_page_groups: VecDeque<u32>,
     /// Link to the permanent storage item whose commit is not submitted yet
     pending_commit: Option<StorageItemLink>,
@@ -172,7 +180,8 @@ where
     /// storage item in the order they were written in.
     ///
     /// Every commit takes the next storage item of the permanent log, which must be the one it
-    /// links to, otherwise both logs end in front of them. Page groups on neither log are free.
+    /// links to, otherwise both logs end in front of them. Page groups on neither log are free, the
+    /// ones with the oldest data are reused first.
     pub(crate) async fn open<StorageItemHandler>(
         write_buffer_size: usize,
         mut storage_item_handler: StorageItemHandler,
@@ -187,9 +196,7 @@ where
         //  first page group. Where it starts has to be recorded, since freed page groups keep
         //  valid headers. The header of a temporary page group needs the link to the last
         //  committed permanent storage item, which the writer has to track for that, so permanent
-        //  storage items whose commits were freed are still replayed. A freed page group can only
-        //  be reused after a flush of the writes that freed it, nothing waits for writes to reach
-        //  the disk otherwise.
+        //  storage items whose commits were freed are still replayed.
         let mut temporary_log_stream =
             LogStream::<_, StorageItemTemporary>::new(&permanent_log_stream).await?;
         while let Some((arg, _link)) = temporary_log_stream.next().await? {
@@ -226,8 +233,29 @@ where
             return Err(ClientDatabaseError::PageGroupUsedMoreThanOnce { page_group_index });
         }
         let num_page_groups = storage_backend.num_pages() / database_parameters.page_group_size;
-        let free_page_groups = (0..num_page_groups)
-            .filter(|page_group_index| used_page_groups.binary_search(page_group_index).is_err())
+        let mut free_page_groups = read_page_group_headers(
+            &storage_backend,
+            database_parameters,
+            (0..num_page_groups).filter(|page_group_index| {
+                used_page_groups.binary_search(page_group_index).is_err()
+            }),
+        )
+        .await?;
+        // `None` is in front of any sequence number, so page groups without a temporary header go
+        // first. Temporary headers at or above the next sequence number of the temporary log are
+        // left from a tail of the log that was cut off after a crash and go first too.
+        free_page_groups.sort_unstable_by_key(|&(page_group_index, maybe_header)| {
+            let maybe_sequence_number = maybe_header.and_then(|header| {
+                (header.page_group_kind == PageGroupKind::Temporary
+                    && header.sequence_number < temporary_log_end.next_sequence_number)
+                    .then_some(header.sequence_number)
+            });
+
+            (maybe_sequence_number, page_group_index)
+        });
+        let free_page_groups = free_page_groups
+            .into_iter()
+            .map(|(page_group_index, _maybe_header)| page_group_index)
             .collect();
 
         let session_value = SessionValue::random()

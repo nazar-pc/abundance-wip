@@ -1,5 +1,5 @@
 use crate::page_group::next_page_group::StorageItemNextPageGroup;
-use crate::page_group::page_group_header::StorageItemPageGroupHeader;
+use crate::page_group::page_group_header::{DatabaseParameters, StorageItemPageGroupHeader};
 use crate::page_group::permanent::StorageItemPermanent;
 use crate::page_group::slice::StorageItemSlice;
 use crate::page_group::temporary::StorageItemTemporary;
@@ -1174,6 +1174,89 @@ fn storage_items_left_in_reused_page_group_are_not_accepted() {
 
     let (_storage_backend_adapter, storage_items) = open_storage_backend_adapter(&storage_backend);
     assert_eq!(storage_items, single_segment_headers(&[(6, 0), (9, 1)]));
+}
+
+#[test]
+fn free_page_groups_are_reused_oldest_first() {
+    // Free page groups 2 to 7 start with these headers, none of which is on a log, `n` being the
+    // next sequence number of the temporary log:
+    //
+    // page group 2: temporary header with sequence number `n`, left from a tail of the log that
+    //               was cut off after a crash
+    // page group 3: permanent header
+    // page group 4: temporary header with sequence number `n - 1`
+    // page group 5: temporary header with sequence number `n - 2`
+    // page group 6: temporary header of another database with sequence number `1`
+    // page group 7: nothing, never used
+    //
+    // Page groups without a temporary header of the database or with one left from a cut-off tail
+    // are reused first in index order, then the rest in the order of the sequence numbers of their
+    // headers.
+    let page_group_size = NonZeroU32::new(4).unwrap();
+    let storage_backend =
+        MemoryStorageBackend::with_size(8 * page_group_size.get(), page_group_size);
+    let (storage_backend_adapter, _storage_items) = open_storage_backend_adapter(&storage_backend);
+    let database_parameters = storage_backend_adapter.database_parameters;
+    let next_sequence_number =
+        storage_backend_adapter.log_ends[PageGroupKind::Temporary].next_sequence_number;
+    drop(storage_backend_adapter);
+    let other_database_parameters = DatabaseParameters {
+        database_id: DatabaseId::new([1; _]),
+        ..database_parameters
+    };
+    for (page_group_index, database_parameters, page_group_kind, sequence_number) in [
+        (
+            2,
+            database_parameters,
+            PageGroupKind::Temporary,
+            next_sequence_number,
+        ),
+        (3, database_parameters, PageGroupKind::Permanent, 0),
+        (
+            4,
+            database_parameters,
+            PageGroupKind::Temporary,
+            next_sequence_number - 1,
+        ),
+        (
+            5,
+            database_parameters,
+            PageGroupKind::Temporary,
+            next_sequence_number - 2,
+        ),
+        (6, other_database_parameters, PageGroupKind::Temporary, 1),
+    ] {
+        // Page group headers are the same in page groups of both kinds
+        write_storage_item_at(
+            &storage_backend,
+            page_group_index * page_group_size.get(),
+            sequence_number,
+            StorageItemPermanent::PageGroupHeader(
+                StorageItemPageGroupHeader::new(database_parameters, page_group_kind).unwrap(),
+            ),
+            StorageItemLink::NONE,
+        );
+    }
+
+    // Page group 1 has space for one segment header after the commit of the chain parameters, the
+    // others for two
+    let (mut storage_backend_adapter, _storage_items) =
+        open_storage_backend_adapter(&storage_backend);
+    let num_writes_before = storage_backend.writes().len();
+    for local_segment_index in 0..12 {
+        write_segment_headers(
+            &mut storage_backend_adapter,
+            vec![segment_header(local_segment_index)],
+        );
+    }
+    let mut page_group_indices = storage_backend
+        .writes()
+        .split_off(num_writes_before)
+        .into_iter()
+        .map(|(page_offset, _num_pages)| page_offset / page_group_size)
+        .collect::<Vec<_>>();
+    page_group_indices.dedup();
+    assert_eq!(page_group_indices, [1, 2, 3, 6, 7, 5, 4]);
 }
 
 #[test]

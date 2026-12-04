@@ -71,6 +71,64 @@ pub(super) fn first_page_group_header(
     }
 }
 
+/// Header of a page group of the database, see [`read_page_group_headers()`]
+#[derive(Debug, Copy, Clone)]
+pub(super) struct PageGroupHeaderInfo {
+    pub(super) page_group_kind: PageGroupKind,
+    /// Sequence number of the header in the log of its page group kind
+    pub(super) sequence_number: u64,
+}
+
+/// Read the header in the first page of each page group of `page_group_indices`.
+///
+/// Returns each page group index with its header, `None` for a page group that was never used, was
+/// used by another database than the one with `database_parameters` or doesn't start with an intact
+/// header. Read errors are returned. Headers are not checked to continue a log.
+pub(super) async fn read_page_group_headers<StorageBackend, PageGroupIndices>(
+    storage_backend: &StorageBackend,
+    database_parameters: DatabaseParameters,
+    page_group_indices: PageGroupIndices,
+) -> Result<Vec<(u32, Option<PageGroupHeaderInfo>)>, ClientDatabaseError>
+where
+    StorageBackend: ClientDatabaseStorageBackend,
+    PageGroupIndices: Iterator<Item = u32>,
+{
+    let mut headers = Vec::new();
+    let mut buffer = OwnedPages::EMPTY;
+    for page_group_index in page_group_indices {
+        let page = read_pages(
+            storage_backend,
+            buffer,
+            1,
+            page_group_index * database_parameters.page_group_size,
+        )
+        .await?
+        .into_shared();
+
+        // Page group headers are the same in page groups of both kinds
+        let maybe_header = EncodedStorageItem::read_from_pages(&page)
+            .ok()
+            .and_then(|storage_item| storage_item.decode::<StorageItemPermanent>().ok())
+            .and_then(|container| {
+                if let StorageItemPermanent::PageGroupHeader(page_group_header) =
+                    container.storage_item
+                    && page_group_header.database_parameters() == database_parameters
+                {
+                    Some(PageGroupHeaderInfo {
+                        page_group_kind: page_group_header.page_group_kind,
+                        sequence_number: container.sequence_number,
+                    })
+                } else {
+                    None
+                }
+            });
+        headers.push((page_group_index, maybe_header));
+        buffer = reclaim_buffer(page);
+    }
+
+    Ok(headers)
+}
+
 /// Reads the log of a page group kind from its first page group, one page group at a time.
 ///
 /// A storage item is accepted if it is complete, has the next sequence number and links to the
