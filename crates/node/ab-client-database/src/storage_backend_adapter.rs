@@ -409,12 +409,12 @@ where
     where
         SI: UniqueStorageItem,
     {
-        self.write_storage_item_on_submitted(storage_item, || {})
+        self.write_storage_item_on_submitted(storage_item, |_location| {})
             .await
     }
 
-    /// Like [`Self::write_storage_item()`], but calls `on_submitted` once the write of
-    /// `storage_item` is submitted, even if this future is dropped afterwards
+    /// Like [`Self::write_storage_item()`], but calls `on_submitted` with the location of
+    /// `storage_item` once its write is submitted, even if this future is dropped afterwards
     pub(super) async fn write_storage_item_on_submitted<SI, OnSubmitted>(
         &mut self,
         storage_item: SI,
@@ -422,7 +422,7 @@ where
     ) -> io::Result<WriteLocation>
     where
         SI: UniqueStorageItem,
-        OnSubmitted: FnOnce(),
+        OnSubmitted: FnOnce(WriteLocation),
     {
         debug_assert!(
             !storage_item.is_page_group_header()
@@ -473,7 +473,7 @@ where
     ) -> io::Result<WriteLocation>
     where
         SI: UniqueStorageItem,
-        OnSubmitted: FnOnce(),
+        OnSubmitted: FnOnce(WriteLocation),
     {
         self.write_pending_commit_inner().await?;
         let write_location = self.write_entry(storage_item, on_submitted).await?;
@@ -487,7 +487,7 @@ where
         if let Some(link) = self.pending_commit {
             self.write_entry(
                 StorageItemTemporary::Commit(StorageItemTemporaryCommit { link }),
-                || {},
+                |_location| {},
             )
             .await?;
         }
@@ -496,7 +496,7 @@ where
     }
 
     /// Write `storage_item` at the end of the log of its page group kind and call `on_submitted`
-    /// once its write is submitted.
+    /// with its location once its write is submitted.
     ///
     /// If it doesn't fit into the rest of the active page group, a next page group entry is written
     /// first, and the storage item goes into the next page group with its header in front.
@@ -507,7 +507,7 @@ where
     ) -> io::Result<WriteLocation>
     where
         SI: UniqueStorageItem,
-        OnSubmitted: FnOnce(),
+        OnSubmitted: FnOnce(WriteLocation),
     {
         let page_group_size = self.database_parameters.page_group_size;
         let layout = StorageItemLayout::new(&storage_item)
@@ -538,7 +538,7 @@ where
                 SI::from_next_page_group(StorageItemNextPageGroup { page_group_index });
             let next_page_group_layout =
                 StorageItemLayout::new(&next_page_group).map_err(io::Error::other)?;
-            self.write_log_entry(next_page_group, next_page_group_layout, || {})
+            self.write_log_entry(next_page_group, next_page_group_layout, |_location| {})
                 .await?;
         }
 
@@ -548,7 +548,7 @@ where
 
     /// Write `storage_item` with `layout` at the end of the log of its page group kind, with a page
     /// group header in front of it if the active page group is empty, and return its location.
-    /// `on_submitted` is called once it is submitted.
+    /// `on_submitted` is called with its location once it is submitted.
     ///
     /// Taking a free write buffer entry is the only await before the write is submitted, and
     /// nothing that affects the log changes before it, so a dropped future leaves no gap in the
@@ -561,7 +561,7 @@ where
     ) -> io::Result<WriteLocation>
     where
         SI: UniqueStorageItem,
-        OnSubmitted: FnOnce(),
+        OnSubmitted: FnOnce(WriteLocation),
     {
         let page_group_kind = SI::PAGE_GROUP_KIND;
         let page_group_size = self.database_parameters.page_group_size;
@@ -652,11 +652,11 @@ where
         {
             self.pending_commit = Some(link);
         }
-        on_submitted();
         let location = WriteLocation {
             page_offset,
             num_pages,
         };
+        on_submitted(location);
 
         // In case buffering is disabled, wait for write to finish
         if !is_buffered {

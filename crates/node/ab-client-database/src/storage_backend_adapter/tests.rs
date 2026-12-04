@@ -540,7 +540,7 @@ where
     if page_group_kind == PageGroupKind::Permanent {
         block_on(storage_backend_adapter.write_entry(
             StorageItemTemporary::Commit(StorageItemTemporaryCommit { link }),
-            || {},
+            |_location| {},
         ))
         .unwrap();
     }

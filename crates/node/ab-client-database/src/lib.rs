@@ -1565,7 +1565,7 @@ impl HeaderPages {
             storage_backend_adapter
                 .write_storage_item_on_submitted(
                     Header::permanent_storage_item(StorageItemSlice { entries }),
-                    || {
+                    |_location| {
                         *num_headers += num_headers_per_page;
                     },
                 )
@@ -2926,7 +2926,7 @@ where
                         StorageItemTemporary::ShardMaxLocalSegmentIndices(StorageItemSlice {
                             entries: entries_to_write,
                         }),
-                        || {
+                        |_location| {
                             // Changed entries that are not written are not higher than the ones
                             // whose writes were submitted before
                             shard_max_local_segment_indices.add_entries(
