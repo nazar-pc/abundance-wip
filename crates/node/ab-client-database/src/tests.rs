@@ -2,6 +2,7 @@ use crate::page_group::permanent::StorageItemPermanent;
 use crate::page_group::permanent::chain_parameters::StorageItemPermanentChainParameters;
 use crate::page_group::slice::{ENTRIES_OFFSET, StorageItemSlice};
 use crate::page_group::temporary::StorageItemTemporary;
+use crate::page_group::temporary::block::StorageItemTemporaryBlock;
 use crate::page_group::temporary::shard_max_local_segment_indices::ShardMaxLocalSegmentIndex;
 use crate::storage_backend::{ClientDatabaseStorageBackend, OwnedPages, SharedPages};
 use crate::storage_backend_adapter::storage_item::{
@@ -3568,6 +3569,125 @@ fn first_block_on_fresh_database_replaces_genesis_block() {
         assert_eq!(*block.header.root(), *block_root);
     }
     persist_block(&database, 104, best_root, 0).unwrap();
+}
+
+/// Write `block` to the temporary log of `database` without adding it to the state in memory
+fn write_block(database: &Database, block: &OwnedBeaconChainBlock) {
+    block_on(async {
+        let state = database.inner.state.read().await;
+        let storage_backend_adapter = &mut state.writer.write().await.storage_backend_adapter;
+        storage_backend_adapter
+            .write_storage_item(StorageItemTemporary::Block(StorageItemTemporaryBlock {
+                header: block.header.buffer().clone(),
+                body: block.body.buffer().clone(),
+                mmr_with_block: Arc::new(BlockMerkleMountainRange::new()),
+                system_contract_states: [].into_iter().collect(),
+            }))
+            .await
+            .unwrap();
+    });
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Reopening is safe code, too slow under Miri")]
+fn blocks_whose_parent_is_not_kept_are_not_replayed() {
+    // c100 (the first block replayed) .. c103 (best block after reopening), then blocks with an
+    // unknown parent below `c100` and above `c103`, and a block above `c103` with the parent of
+    // `c100`
+    let storage_backend = MemoryStorageBackend::new();
+    let database = open_database(&storage_backend);
+    let chain = persist_chain(&database, BlockRoot::default(), 100..=106, 0);
+    let database = reopen(database, &storage_backend);
+    assert_eq!(database.best_root(), chain[3]);
+    let roots_before = block_and_fork_tip_roots(&database);
+
+    let unknown_root = *beacon_chain_block(98, BlockRoot::default(), 1)
+        .header
+        .root();
+    let blocks = [
+        beacon_chain_block(99, unknown_root, 1),
+        beacon_chain_block(104, unknown_root, 1),
+        beacon_chain_block(104, BlockRoot::default(), 1),
+    ];
+    for block in &blocks {
+        write_block(&database, block);
+    }
+
+    let database = reopen(database, &storage_backend);
+    assert_eq!(block_and_fork_tip_roots(&database), roots_before);
+    for block in &blocks {
+        let block_root = *block.header.root();
+        assert!(database.header(&block_root).is_none());
+        assert_matches!(
+            block_on(database.block(&block_root)),
+            Err(ReadBlockError::UnknownBlockRoot)
+        );
+    }
+    let [below, above, above_with_first_block_parent] = blocks;
+    assert_matches!(
+        persist_beacon_chain_block(&database, below),
+        Err(PersistBlockError::OutsideAcceptableRange)
+    );
+    for block in [above, above_with_first_block_parent] {
+        assert_matches!(
+            persist_beacon_chain_block(&database, block),
+            Err(PersistBlockError::MissingParent)
+        );
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Reopening is safe code, too slow under Miri")]
+fn first_block_on_reopened_database_with_only_genesis_block_replaces_it() {
+    // genesis (persisted) - c1 .. c3 (lost), then c100 (with an unknown parent, replaces genesis)
+    // - c101 .. c106 (best block, `c100 .. c103` are persisted)
+    let storage_backend = MemoryStorageBackend::new();
+    let database = open_database(&storage_backend);
+    let genesis_root = database.best_root();
+    persist_chain(&database, genesis_root, 1..=3, 0);
+    let database = reopen(database, &storage_backend);
+    assert_eq!(database.best_root(), genesis_root);
+
+    let mut chain = vec![persist_block(&database, 100, BlockRoot::default(), 0).unwrap()];
+    chain.extend(persist_chain(&database, chain[0], 101..=106, 0));
+
+    let database = reopen(database, &storage_backend);
+    let best_root = chain[3];
+    assert_eq!(database.best_root(), best_root);
+    assert!(database.header(&genesis_root).is_none());
+    for block_root in &chain[..=3] {
+        let block = block_on(database.block(block_root)).unwrap();
+        assert_eq!(*block.header.root(), *block_root);
+    }
+    persist_block(&database, 104, best_root, 0).unwrap();
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Reopening is safe code, too slow under Miri")]
+fn siblings_of_the_first_block_replayed_are_kept() {
+    // genesis (not written) -+- c1 (the first block replayed)
+    //                        \- a1
+    let storage_backend = MemoryStorageBackend::new();
+    let database = open_database(&storage_backend);
+    let genesis_root = database.best_root();
+    let blocks = [0, 1].map(|salt| beacon_chain_block(1, genesis_root, salt));
+    for block in &blocks {
+        write_block(&database, block);
+    }
+
+    let database = reopen(database, &storage_backend);
+    assert!(database.header(&genesis_root).is_none());
+    for block in &blocks {
+        let block_root = *block.header.root();
+        assert!(database.header(&block_root).is_some());
+        assert_eq!(
+            *block_on(database.block(&block_root)).unwrap().header.root(),
+            block_root
+        );
+    }
+    let a1 = *blocks[1].header.root();
+    assert_eq!(database.best_root(), a1);
+    persist_block(&database, 2, a1, 0).unwrap();
 }
 
 #[test]

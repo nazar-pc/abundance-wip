@@ -68,12 +68,14 @@
 //! random value chosen when the database was opened or formatted. A storage item that continues the
 //! log, but can't be decoded or is not valid where it is, is an error though, since checksums leave
 //! nothing but a bug as the cause, like a change of the format without a change of the database
-//! version. Pruning and confirmation are not recorded either, [`ClientDatabase::open()`] prunes and
-//! confirms blocks again as it replays them, and the best block after opening doesn't have to be
-//! the best block before shutdown. The same data may also end up written more than once (for
-//! example, when a future that wrote it is dropped before the state in memory is updated, or when
-//! page groups are compacted or recycled), which [`ClientDatabase::open()`] handles by replaying it
-//! once.
+//! version. Blocks are different: replay keeps the first block it replays, blocks with the same
+//! parent and number as that block and descendants of kept blocks, and skips other blocks rather
+//! than treating them as errors. Pruning and confirmation are not recorded either,
+//! [`ClientDatabase::open()`] prunes and confirms blocks again as it replays them, and the best
+//! block after opening doesn't have to be the best block before shutdown. The same data may also
+//! end up written more than once (for example, when a future that wrote it is dropped before the
+//! state in memory is updated, or when page groups are compacted or recycled), which
+//! [`ClientDatabase::open()`] handles by replaying it once.
 //!
 //! Storage backend read and write errors are fatal by design: if the storage backend fails, the
 //! node is broken and can't make progress anyway, so it is expected to stop. Nothing tries to
@@ -365,17 +367,6 @@ pub enum InvalidStorageItemError {
     /// Failed to decode block body
     #[error("Failed to decode block body")]
     BlockBodyDecoding,
-    /// Block above the best block must be only one block higher than the best block
-    #[error(
-        "Block {block_number} above the best block must be only one block higher than the best \
-        block {best_number}"
-    )]
-    BlockNumberAboveBestBlock {
-        /// Number of the block in the storage item
-        block_number: BlockNumber,
-        /// Number of the best block
-        best_number: BlockNumber,
-    },
     /// Segment headers can't be added
     #[error("Segment headers can't be added: {error}")]
     SegmentHeaders {
@@ -1679,6 +1670,18 @@ where
     options: ClientDatabaseInnerOptions,
 }
 
+/// Blocks that [`Replay::add_block()`] keeps in addition to children of blocks it kept before
+#[derive(Debug, Copy, Clone)]
+enum ReplayRoot {
+    /// No block was kept yet, the first block replayed is kept
+    FirstBlock,
+    /// Children of the block with `parent_root`, which is not kept itself, at `block_number`
+    ChildrenOf {
+        parent_root: BlockRoot,
+        block_number: BlockNumber,
+    },
+}
+
 /// State that [`ClientDatabase::open()`] reconstructs from storage items, with one method per
 /// storage item, in the order they were written
 struct Replay<'a, Block>
@@ -1686,6 +1689,7 @@ where
     Block: GenericOwnedBlock,
 {
     options: &'a ClientDatabaseInnerOptions,
+    root: ReplayRoot,
     state_data: StateData<Block>,
     segment_headers_cache: SegmentHeadersCache,
     segment_header_pages: HeaderPages,
@@ -1730,21 +1734,17 @@ where
 
         let block_root = *header.root();
         let block_number = header.header().prefix.number;
+        let parent_root = header.header().prefix.parent_root;
 
         // A block is written again when a future that wrote it was dropped before it was marked as
         // persisted, see `ClientDatabase::insert_new_best_block()`. Replaying it again would add
         // it as its own fork, pruning of which would also remove the original block with its
         // descendants.
-        if self
-            .state_data
-            .block_roots
-            .insert(block_root, block_number)
-            .is_some()
-        {
+        if self.state_data.block_roots.contains_key(&block_root) {
             return Ok(());
         }
 
-        let maybe_best_number = self
+        let mut maybe_best_number = self
             .state_data
             .blocks
             .front()
@@ -1756,36 +1756,60 @@ where
                 header.header().prefix.number
             });
 
-        let block_offset = if let Some(best_number) = maybe_best_number {
-            if block_number <= best_number {
-                u64::from(best_number - block_number) as usize
-            } else {
-                // The new best block must follow the previous best block
-                if block_number - best_number != BlockNumber::ONE {
-                    return Err(ClientDatabaseError::InvalidStorageItem {
-                        storage_item: "block",
-                        page_offset,
-                        error: InvalidStorageItemError::BlockNumberAboveBestBlock {
-                            block_number,
-                            best_number,
-                        },
-                    });
-                }
+        // A block other than block 1 on top of block 0 replaces it, like in
+        // `ClientDatabase::persist_block()` when syncing on top of a fresh database
+        if maybe_best_number == Some(BlockNumber::ZERO) && block_number != BlockNumber::ONE {
+            self.state_data.blocks.clear();
+            self.state_data.block_roots.clear();
+            self.root = ReplayRoot::FirstBlock;
+            maybe_best_number = None;
+        }
 
-                self.state_data.blocks.push_front(SmallVec::new());
-                // Will insert a new block at the front
-                0
+        // Only descendants of the first block replayed and of its siblings are kept
+        match self.root {
+            ReplayRoot::FirstBlock => {
+                self.root = ReplayRoot::ChildrenOf {
+                    parent_root,
+                    block_number,
+                };
             }
+            ReplayRoot::ChildrenOf {
+                parent_root: root_parent_root,
+                block_number: root_block_number,
+            } => {
+                let is_root_sibling =
+                    parent_root == root_parent_root && block_number == root_block_number;
+                if !is_root_sibling && !self.state_data.block_roots.contains_key(&parent_root) {
+                    debug!(
+                        %block_number,
+                        %block_root,
+                        %parent_root,
+                        "Skipping replayed block whose parent is not kept"
+                    );
+                    return Ok(());
+                }
+            }
+        }
+
+        let block_offset = if let Some(best_number) = maybe_best_number
+            && block_number <= best_number
+        {
+            u64::from(best_number - block_number) as usize
         } else {
+            // A kept block above the best block is a child of a kept block, so it is one block
+            // higher and becomes the new best block
             self.state_data.blocks.push_front(SmallVec::new());
             // Will insert a new block at the front
             0
         };
 
-        let Some(block_forks) = self.state_data.blocks.get_mut(block_offset) else {
-            // Ignore the older block, other blocks at its height were already pruned anyway
-            return Ok(());
-        };
+        let block_forks = self.state_data.blocks.get_mut(block_offset).expect(
+            "A kept block is a child of a block kept one block offset deeper, the first block \
+            replayed or a sibling of the first block replayed, which is at the deepest block \
+            offset, and block offsets are only removed when replay starts over from a new first \
+            block; qed",
+        );
+        self.state_data.block_roots.insert(block_root, block_number);
 
         // Contents stay in memory for a long time and must not keep the memory of the whole page
         // group alive
@@ -2616,12 +2640,16 @@ where
     ///
     /// NOTE: The database needs to be formatted with [`Self::format()`] before it can be used.
     ///
-    /// Opening replays storage items in the order they were written. Every block read at a new
-    /// highest block number is handled like a new best block: forks are adjusted towards it, other
-    /// blocks at block offset `block_confirmation_depth - 1` are pruned, then the block at block
-    /// offset `block_confirmation_depth` is confirmed (see the block lifecycle in
-    /// [`ClientDatabaseOptions`]). The best block after opening is the last block written at the
-    /// highest stored block number. It may be behind or on a different fork than the best block
+    /// Opening replays storage items in the order they were written. The first block replayed is
+    /// kept together with other blocks that have the same parent and number, any other block is
+    /// only kept if its parent is kept and is skipped otherwise. A block other than block 1
+    /// replayed while block 0 is the best block replaces block 0 and is kept like the first block
+    /// replayed, which is what persisting it on top of a fresh database did. Every block kept at a
+    /// new highest block number is handled like a new best block: forks are adjusted towards it,
+    /// other blocks at block offset `block_confirmation_depth - 1` are pruned, then the block at
+    /// block offset `block_confirmation_depth` is confirmed (see the block lifecycle in
+    /// [`ClientDatabaseOptions`]). The best block after opening is the last block kept at the
+    /// highest block number. It may be behind or on a different fork than the best block
     /// before shutdown, the node re-syncs from there.
     ///
     /// A database that stores another chain or was opened with another block confirmation depth
@@ -2660,6 +2688,7 @@ where
 
         let mut replay = Replay {
             options: &options,
+            root: ReplayRoot::FirstBlock,
             state_data: StateData {
                 fork_tips: VecDeque::new(),
                 block_roots: HashMap::default(),
@@ -2753,6 +2782,7 @@ where
         }
         let Replay {
             options: _,
+            root: _,
             mut state_data,
             segment_headers_cache,
             segment_header_pages,
@@ -2764,8 +2794,8 @@ where
         // NOTE: Confirmation is not stored, a deep reorg right after opening may revert blocks that
         // were confirmed before shutdown, consumers like the archiver then fail loudly, as intended
         if let Some(best_block) = state_data.blocks.front().and_then(|block_forks| {
-            // The best block is the last block written at the highest block number, block forks
-            // are in the order they were written in
+            // The best block is the last block kept at the highest block number, block forks are
+            // in the order they were kept in
             block_forks.last()
         }) {
             // Type inference is not working here for some reason
@@ -2774,8 +2804,8 @@ where
             let block_number = header.prefix.number;
             let block_root = *header.root();
 
-            // Block forks are in the order they were written in, so all block offsets that may
-            // have forks are adjusted
+            // Block forks are in the order they were kept in, so all block offsets that may have
+            // forks are adjusted
             if !state_data.adjust_ancestor_block_forks(
                 block_root,
                 AncestorBlockForksWalk::UpToBlockOffset {
@@ -3059,14 +3089,12 @@ where
         // TODO: Prune unused page groups here or elsewhere? Page groups that contain blocks whose
         //  block number is within `block_confirmation_depth` of the highest stored block number
         //  must not be freed, `Self::open()` needs them to prune forks and find the canonical
-        //  blocks to confirm. Once older page groups are freed, block numbers below that window
-        //  may only have forks that are not ancestors of the best block left, `Self::open()`
-        //  currently confirms such a fork and needs to drop it instead. Add a test for this
-        //  together with freeing, it also pins the bound of
-        //  `AncestorBlockForksWalk::UpToBlockOffset`: an unbounded walk fails to find the
-        //  canonical ancestor at such a block number. Freeing must also carry forward what
-        //  permanent page groups don't hold, like headers after the last page and the highest
-        //  local segment indices of shards.
+        //  blocks to confirm. `Self::open()` keeps descendants of the first block it replays and
+        //  of its siblings, so once older page groups are freed, it has to start from a block on
+        //  the best chain, since the first block left may be a fork block whose parent is not an
+        //  ancestor of the best block. Freeing must also carry forward what permanent page groups
+        //  don't hold, like headers after the last page and the highest local segment indices of
+        //  shards.
 
         Ok(())
     }
