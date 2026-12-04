@@ -132,7 +132,7 @@ use rand::rngs::SysError;
 use replace_with::replace_with_or_abort;
 use smallvec::{SmallVec, smallvec};
 use std::any::Any;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::ops::Deref;
@@ -1445,6 +1445,41 @@ impl HeaderPages {
     }
 }
 
+// TODO: These are consensus state that belongs to beacon chain state, which a snap-syncing node
+//  will download and verify against the state root of a block. Beacon chain state doesn't exist
+//  yet, so for now such a node has no verifiable way to get them.
+/// The highest local segment index of each shard included in super segments.
+///
+/// The number of shards is bounded and entries only ever increase.
+#[derive(Debug, Clone, Default)]
+struct ShardMaxLocalSegmentIndices {
+    max_local_segment_indices: BTreeMap<ShardIndex, LocalSegmentIndex>,
+}
+
+impl ShardMaxLocalSegmentIndices {
+    /// Whether `shard_index` has no local segment index yet or `local_segment_index` is higher than
+    /// its highest one
+    fn is_higher(&self, shard_index: ShardIndex, local_segment_index: LocalSegmentIndex) -> bool {
+        self.max_local_segment_indices
+            .get(&shard_index)
+            .is_none_or(|&max_local_segment_index| max_local_segment_index < local_segment_index)
+    }
+
+    /// Merge `entries`, keeping the highest local segment index of each shard
+    fn add_entries<Entries>(&mut self, entries: Entries)
+    where
+        Entries: IntoIterator<Item = (ShardIndex, LocalSegmentIndex)>,
+    {
+        for (shard_index, local_segment_index) in entries {
+            let max_local_segment_index = self
+                .max_local_segment_indices
+                .entry(shard_index)
+                .or_insert(local_segment_index);
+            *max_local_segment_index = (*max_local_segment_index).max(local_segment_index);
+        }
+    }
+}
+
 /// Storage backend adapter and the state that changes when writes are submitted rather than after
 /// them
 #[derive(Debug)]
@@ -1452,47 +1487,8 @@ struct Writer<StorageBackend> {
     storage_backend_adapter: StorageBackendAdapter<StorageBackend>,
     segment_header_pages: HeaderPages,
     super_segment_header_pages: HeaderPages,
-}
-
-// TODO: These are consensus state that belongs to beacon chain state, which a snap-syncing node
-//  will download and verify against the state root of a block. Beacon chain state doesn't exist
-//  yet, so for now such a node has no verifiable way to get them.
-/// The highest local segment index of each shard included in super segments.
-///
-/// The number of shards is bounded and entries only ever increase.
-#[derive(Debug, Default)]
-struct ShardMaxLocalSegmentIndices {
-    max_local_segment_indices: BTreeMap<ShardIndex, LocalSegmentIndex>,
-    /// Shards from the least to the most recently written to the database
-    write_order: VecDeque<ShardIndex>,
-}
-
-impl ShardMaxLocalSegmentIndices {
-    /// Merge entries of a storage item written to the database, making them the most recently
-    /// written
-    fn add_written_entries(&mut self, entries: &[ShardMaxLocalSegmentIndex]) {
-        for entry in entries {
-            let ShardMaxLocalSegmentIndex {
-                shard_index,
-                local_segment_index,
-            } = *entry;
-            let local_segment_index = local_segment_index.as_inner();
-            let max_local_segment_index = self
-                .max_local_segment_indices
-                .entry(shard_index)
-                .or_insert(local_segment_index);
-            *max_local_segment_index = (*max_local_segment_index).max(local_segment_index);
-        }
-
-        let written_shard_indices = entries
-            .iter()
-            .map(|entry| entry.shard_index)
-            .collect::<HashSet<_>>();
-        self.write_order
-            .retain(|shard_index| !written_shard_indices.contains(shard_index));
-        self.write_order
-            .extend(entries.iter().map(|entry| entry.shard_index));
-    }
+    /// The highest local segment index of each shard in storage items whose writes were submitted
+    shard_max_local_segment_indices: ShardMaxLocalSegmentIndices,
 }
 
 // TODO: Hide implementation details
@@ -1917,8 +1913,12 @@ where
         &mut self,
         storage_item: StorageItemSlice<ShardMaxLocalSegmentIndex>,
     ) {
-        self.shard_max_local_segment_indices
-            .add_written_entries(&storage_item.entries);
+        self.shard_max_local_segment_indices.add_entries(
+            storage_item
+                .entries
+                .iter()
+                .map(|entry| (entry.shard_index, entry.local_segment_index.as_inner())),
+        );
     }
 }
 
@@ -2517,11 +2517,7 @@ where
 
                 if state
                     .shard_max_local_segment_indices
-                    .max_local_segment_indices
-                    .get(&shard_index)
-                    .is_none_or(|&max_local_segment_index| {
-                        max_local_segment_index < local_segment_index
-                    })
+                    .is_higher(shard_index, local_segment_index)
                 {
                     let max_local_segment_index = changed_entries
                         .entry(shard_index)
@@ -2531,53 +2527,26 @@ where
             }
         }
 
-        let maybe_shard_max_local_segment_indices = if changed_entries.is_empty() {
-            None
-        } else {
-            let mut storage_item = StorageItemSlice {
-                entries: changed_entries
-                    .iter()
-                    .map(
-                        |(&shard_index, &local_segment_index)| ShardMaxLocalSegmentIndex {
-                            shard_index,
-                            local_segment_index: Unaligned::from(local_segment_index),
-                        },
-                    )
-                    .collect(),
-            };
-            // The rest of the last page is filled with the least recently written other entries,
-            // such that every entry is eventually written again and older page groups can be
-            // pruned without losing anything
-            let other_entries = state
-                .shard_max_local_segment_indices
-                .write_order
-                .iter()
-                .filter(|shard_index| !changed_entries.contains_key(shard_index))
-                .take(storage_item.num_free_entries_in_last_page())
-                .map(|&shard_index| {
-                    let max_local_segment_index = state
-                        .shard_max_local_segment_indices
-                        .max_local_segment_indices
-                        .get(&shard_index)
-                        .copied()
-                        .expect(
-                            "Shards are added to the write order together with their entries; qed",
-                        );
-
-                    ShardMaxLocalSegmentIndex {
-                        shard_index,
-                        local_segment_index: Unaligned::from(max_local_segment_index),
-                    }
-                })
-                .collect::<Vec<_>>();
-            storage_item.entries.extend(other_entries);
-
-            Some(storage_item.entries)
-        };
-
         {
             let mut writer = state.writer.write().await;
             let writer = &mut *writer;
+
+            // Entries whose writes were submitted by a future that was dropped before they were
+            // added to the state are not written again
+            let entries_to_write = changed_entries
+                .iter()
+                .filter(|&(&shard_index, &local_segment_index)| {
+                    writer
+                        .shard_max_local_segment_indices
+                        .is_higher(shard_index, local_segment_index)
+                })
+                .map(
+                    |(&shard_index, &local_segment_index)| ShardMaxLocalSegmentIndex {
+                        shard_index,
+                        local_segment_index: Unaligned::from(local_segment_index),
+                    },
+                )
+                .collect::<Vec<_>>();
 
             // Written before super segment headers, so after a crash in between the map can only
             // be ahead for a super segment that will be persisted again when its block is imported
@@ -2588,14 +2557,26 @@ where
             //  reduce write amplification, either as a storage item with more contents or as
             //  storage items nested in a single one, which could also hold next page group entries
             //  and commits
-            if let Some(entries) = &maybe_shard_max_local_segment_indices {
+            if !entries_to_write.is_empty() {
+                let shard_max_local_segment_indices = &mut writer.shard_max_local_segment_indices;
                 writer
                     .storage_backend_adapter
-                    .write_storage_item(StorageItemTemporary::ShardMaxLocalSegmentIndices(
-                        StorageItemSlice {
-                            entries: entries.clone(),
+                    .write_storage_item_on_submitted(
+                        StorageItemTemporary::ShardMaxLocalSegmentIndices(StorageItemSlice {
+                            entries: entries_to_write,
+                        }),
+                        || {
+                            // Changed entries that are not written are not higher than the ones
+                            // whose writes were submitted before
+                            shard_max_local_segment_indices.add_entries(
+                                changed_entries.iter().map(
+                                    |(&shard_index, &local_segment_index)| {
+                                        (shard_index, local_segment_index)
+                                    },
+                                ),
+                            );
                         },
-                    ))
+                    )
                     .await?;
             }
 
@@ -2611,16 +2592,13 @@ where
                 .await?;
         }
 
-        // Super segment headers and shard max local segment indices are only updated once all
-        // writes are submitted, like in `ChainInfoWrite::persist_segment_headers()`. Shard max
-        // local segment indices that were written before a future was dropped are written again on
-        // retry, which `Self::open()` merges.
+        // The state's super segment headers and shard max local segment indices are only updated
+        // once all writes are submitted, like in `ChainInfoWrite::persist_segment_headers()`. The
+        // writer's shard max local segment indices are updated when their write is submitted.
         let mut state = RwLockUpgradableReadGuard::upgrade(state).await;
-        if let Some(entries) = &maybe_shard_max_local_segment_indices {
-            state
-                .shard_max_local_segment_indices
-                .add_written_entries(entries);
-        }
+        state
+            .shard_max_local_segment_indices
+            .add_entries(changed_entries);
         state
             .super_segment_headers_cache
             .add_super_segment_headers(super_segment_headers);
@@ -2845,11 +2823,12 @@ where
             data: state_data,
             segment_headers_cache,
             super_segment_headers_cache,
-            shard_max_local_segment_indices,
+            shard_max_local_segment_indices: shard_max_local_segment_indices.clone(),
             writer: AsyncRwLock::new(Writer {
                 storage_backend_adapter,
                 segment_header_pages,
                 super_segment_header_pages,
+                shard_max_local_segment_indices,
             }),
         };
 
