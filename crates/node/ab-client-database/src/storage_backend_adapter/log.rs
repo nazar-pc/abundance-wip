@@ -3,6 +3,7 @@ use crate::page_group::next_page_group::StorageItemNextPageGroup;
 use crate::page_group::page_group_header::{DatabaseParameters, PageGroupHeaderPrefix};
 use crate::page_group::permanent::StorageItemPermanent;
 use crate::page_group::temporary::StorageItemTemporary;
+use crate::page_group::temporary::page_group_header::StorageItemTemporaryPageGroupHeader;
 use crate::storage_backend::{ClientDatabaseStorageBackend, OwnedPages, SharedPages};
 use crate::storage_backend_adapter::storage_item::{
     EncodedStorageItem, StorageItemLink, UniqueStorageItem,
@@ -66,9 +67,14 @@ pub(super) fn first_page_group_header(
 /// Header of a page group of the database, see [`read_page_group_headers()`]
 #[derive(Debug, Copy, Clone)]
 pub(super) struct PageGroupHeaderInfo {
-    pub(super) page_group_kind: PageGroupKind,
     /// Sequence number of the header in the log of its page group kind
     pub(super) sequence_number: u64,
+    /// Link to the header
+    pub(super) link: StorageItemLink,
+    /// The number of pages the header occupies
+    pub(super) num_pages: u32,
+    /// The header of a temporary page group, `None` for a permanent page group
+    pub(super) maybe_temporary_header: Option<StorageItemTemporaryPageGroupHeader>,
 }
 
 impl PageGroupHeaderInfo {
@@ -80,10 +86,27 @@ impl PageGroupHeaderInfo {
         if prefix.database_parameters() != database_parameters {
             return None;
         }
+        let sequence_number = storage_item.sequence_number;
+        let link = storage_item.link;
+        let num_pages = storage_item.num_pages;
+
+        let maybe_temporary_header = match prefix.page_group_kind {
+            PageGroupKind::Permanent => None,
+            PageGroupKind::Temporary => {
+                let StorageItemTemporary::PageGroupHeader(header) =
+                    storage_item.decode().ok()?.storage_item
+                else {
+                    return None;
+                };
+                Some(header)
+            }
+        };
 
         Some(Self {
-            page_group_kind: prefix.page_group_kind,
-            sequence_number: storage_item.sequence_number,
+            sequence_number,
+            link,
+            num_pages,
+            maybe_temporary_header,
         })
     }
 }
@@ -122,7 +145,7 @@ where
     Ok(headers)
 }
 
-/// Reads the log of a page group kind from its first page group, one page group at a time.
+/// Reads the log of a page group kind from where it starts, one page group at a time.
 ///
 /// A storage item is accepted if it is complete, has the next sequence number and links to the
 /// last accepted storage item, the log ends at the first one that isn't. Nothing is decoded before
@@ -205,7 +228,8 @@ impl<'a, StorageBackend> LogStream<'a, StorageBackend, StorageItemTemporary>
 where
     StorageBackend: ClientDatabaseStorageBackend,
 {
-    /// Read the first temporary page group of the database of `permanent_log_stream`
+    /// Read the first temporary page group of the database of `permanent_log_stream`, the log
+    /// starts with its header
     pub(super) async fn new(
         permanent_log_stream: &LogStream<'a, StorageBackend, StorageItemPermanent>,
     ) -> Result<Self, ClientDatabaseError> {
@@ -223,6 +247,39 @@ where
         if log_stream.log_end.page_group_index < log_stream.num_page_groups {
             log_stream.maybe_pages = log_stream.read_page_group(OwnedPages::EMPTY).await?;
         }
+
+        Ok(log_stream)
+    }
+
+    /// Read temporary page group `page_group_index` of the database of `permanent_log_stream`, the
+    /// log starts after its `header`, which is accepted as it is
+    pub(super) async fn new_after_header(
+        permanent_log_stream: &LogStream<'a, StorageBackend, StorageItemPermanent>,
+        page_group_index: u32,
+        header: &PageGroupHeaderInfo,
+    ) -> Result<Self, ClientDatabaseError> {
+        let database_parameters = permanent_log_stream.database_parameters;
+        let page_group_size = database_parameters.page_group_size;
+        let mut log_stream = Self::new_unread(
+            permanent_log_stream.storage_backend,
+            database_parameters,
+            LogEnd {
+                next_sequence_number: header.sequence_number + 1,
+                last_link: header.link,
+                page_group_index,
+                inner_next_page_offset: header.num_pages,
+            },
+        );
+        log_stream.maybe_pages = Some(
+            read_pages(
+                log_stream.storage_backend,
+                OwnedPages::EMPTY,
+                page_group_size,
+                page_group_index * page_group_size,
+            )
+            .await?
+            .into_shared(),
+        );
 
         Ok(log_stream)
     }
@@ -254,6 +311,31 @@ where
     /// Parameters of the database the log belongs to
     pub(super) fn database_parameters(&self) -> DatabaseParameters {
         self.database_parameters
+    }
+
+    /// Page offset of the first page of the page group the log starts in
+    pub(super) fn first_page_offset(&self) -> u32 {
+        let first_page_group_index = self
+            .page_group_indices
+            .first()
+            .copied()
+            .expect("The log always starts in a page group; qed");
+
+        first_page_group_index * self.database_parameters.page_group_size
+    }
+
+    /// Indices of page groups of the log whose headers were accepted, which excludes the page group
+    /// the end is in when its header wasn't accepted
+    pub(super) fn reached_page_group_indices(&self) -> &[u32] {
+        let num_reached_page_groups = if self.log_end.inner_next_page_offset == 0 {
+            self.page_group_indices.len().saturating_sub(1)
+        } else {
+            self.page_group_indices.len()
+        };
+
+        self.page_group_indices
+            .get(..num_reached_page_groups)
+            .unwrap_or_default()
     }
 
     /// End of the log and indices of its page groups, including the one the end is in

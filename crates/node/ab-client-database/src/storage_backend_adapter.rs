@@ -33,7 +33,7 @@ use rand::rngs::SysRng;
 use std::collections::VecDeque;
 use std::task::Poll;
 use std::{future, io, iter};
-use tracing::debug;
+use tracing::{debug, error, warn};
 
 /// Current database version
 const DATABASE_VERSION: u8 = 0;
@@ -96,6 +96,13 @@ pub(crate) struct StorageItemHandlerArg<SI> {
 /// Permanent or temporary storage item replayed by [`StorageBackendAdapter::open()`]
 #[derive(Debug)]
 pub(crate) enum ReplayedStorageItem {
+    /// Replay starts from scratch, everything replayed before is discarded.
+    ///
+    /// With `has_base_block`, blocks in front of the base block are not replayed, so the first
+    /// block replayed is the base block, otherwise it is the first block of the temporary log.
+    Start {
+        has_base_block: bool,
+    },
     Permanent(StorageItemHandlerArg<StorageItemPermanent>),
     Temporary(StorageItemHandlerArg<StorageItemTemporary>),
 }
@@ -108,6 +115,12 @@ pub(crate) struct StorageBackendAdapter<StorageBackend> {
     /// [`Self::take_write_buffer_entry()`]
     write_buffer: VecDeque<WriteBufferEntry>,
     log_ends: EnumMap<PageGroupKind, LogEnd>,
+    /// Indices of temporary page groups of the log, from the one it starts in to the one it ends
+    /// in, which is where the next temporary storage item is written
+    temporary_page_groups: VecDeque<u32>,
+    /// Base block recorded in the header of the next temporary page group, which frees temporary
+    /// page groups in front of the page group of the base block
+    base_block_page_offset: BaseBlockPageOffset,
     /// Indices of free page groups.
     ///
     /// Newly freed page groups are added to the back, the oldest freed page groups are pulled from
@@ -176,16 +189,119 @@ fn reclaim_buffer(pages: SharedPages) -> OwnedPages {
     })
 }
 
+/// Logs replayed by [`replay_logs()`]
+struct ReplayedLogs<'a, StorageBackend> {
+    permanent_log_stream: LogStream<'a, StorageBackend, StorageItemPermanent>,
+    temporary_log_stream: LogStream<'a, StorageBackend, StorageItemTemporary>,
+    /// Link to the last committed permanent storage item, [`StorageItemLink::NONE`] if there is
+    /// none
+    last_committed_link: StorageItemLink,
+}
+
+/// Replay permanent storage items up to the one `committed_link` links to (none for
+/// [`StorageItemLink::NONE`]), then storage items of both logs in the order they were written in,
+/// with each commit in the temporary log taking the next permanent storage item. Blocks in front of
+/// the base block at `base_block_page_offset`, which is in the page group the temporary log starts
+/// in, are skipped.
+///
+/// Returns `None` if the permanent log ends before `committed_link`, or if the temporary log ends
+/// before the base block or doesn't have a block exactly there.
+async fn replay_logs<'a, StorageBackend, StorageItemHandler>(
+    mut permanent_log_stream: LogStream<'a, StorageBackend, StorageItemPermanent>,
+    mut temporary_log_stream: LogStream<'a, StorageBackend, StorageItemTemporary>,
+    committed_link: StorageItemLink,
+    base_block_page_offset: BaseBlockPageOffset,
+    storage_item_handler: &mut StorageItemHandler,
+) -> Result<Option<ReplayedLogs<'a, StorageBackend>>, ClientDatabaseError>
+where
+    StorageBackend: ClientDatabaseStorageBackend,
+    StorageItemHandler: FnMut(ReplayedStorageItem) -> Result<(), ClientDatabaseError>,
+{
+    if committed_link != StorageItemLink::NONE {
+        loop {
+            let Some((permanent_arg, permanent_link)) = permanent_log_stream.next().await? else {
+                return Ok(None);
+            };
+            storage_item_handler(ReplayedStorageItem::Permanent(permanent_arg))?;
+            if permanent_link == committed_link {
+                break;
+            }
+        }
+    }
+    let mut last_committed_link = committed_link;
+
+    let start_page_offset = temporary_log_stream.first_page_offset();
+    let mut maybe_base_block_page_offset = base_block_page_offset.page_offset();
+    while let Some((arg, _link)) = temporary_log_stream.next().await? {
+        if let Some(base_block_page_offset) = maybe_base_block_page_offset {
+            let is_block = matches!(arg.storage_item, StorageItemTemporary::Block(_));
+            if arg.page_offset == base_block_page_offset && is_block {
+                maybe_base_block_page_offset = None;
+            } else if (start_page_offset..base_block_page_offset).contains(&arg.page_offset) {
+                if is_block {
+                    continue;
+                }
+            } else {
+                return Ok(None);
+            }
+        }
+
+        let StorageItemTemporary::Commit(StorageItemTemporaryCommit { link }) = arg.storage_item
+        else {
+            storage_item_handler(ReplayedStorageItem::Temporary(arg))?;
+            continue;
+        };
+
+        if let Some((permanent_arg, permanent_link)) = permanent_log_stream.next().await?
+            && permanent_link == link
+        {
+            storage_item_handler(ReplayedStorageItem::Permanent(permanent_arg))?;
+            last_committed_link = link;
+            continue;
+        }
+
+        // The commit doesn't link to the next permanent storage item, like when that one was lost
+        // in a crash while its commit reached the disk
+        permanent_log_stream.end_before_last_entry();
+        temporary_log_stream.end_before_last_entry();
+        break;
+    }
+    if maybe_base_block_page_offset.is_some() {
+        return Ok(None);
+    }
+
+    Ok(Some(ReplayedLogs {
+        permanent_log_stream,
+        temporary_log_stream,
+        last_committed_link,
+    }))
+}
+
 impl<StorageBackend> StorageBackendAdapter<StorageBackend>
 where
     StorageBackend: ClientDatabaseStorageBackend,
 {
-    /// Follow both logs from their first page groups and call the storage item handler for every
-    /// storage item in the order they were written in.
+    /// Find where both logs start and call the storage item handler for every storage item in the
+    /// order they were written in.
     ///
     /// Every commit takes the next storage item of the permanent log, which must be the one it
     /// links to, otherwise both logs end in front of them. Page groups on neither log are free, the
     /// ones with the oldest data are reused first.
+    ///
+    /// Headers of temporary page groups are candidates for where the temporary log starts, the one
+    /// with the highest sequence number first. A candidate names the base block, the temporary log
+    /// starts after the header of its page group (the first temporary page group if there is no
+    /// base block), and the permanent log is replayed up to the storage item that header recorded
+    /// as committed. Blocks in front of the base block are not replayed, and there has to be a
+    /// block exactly at its page offset. The candidate is where the temporary log starts if the
+    /// temporary log reaches its page group. Otherwise, like when the candidate was written while
+    /// writes in front of it were still in flight and some of them were lost in a crash, replay
+    /// starts over with the header of the last page group the temporary log reached as the
+    /// candidate, unless it was tried already, then with the next candidate. The storage item
+    /// handler gets [`ReplayedStorageItem::Start`] every time replay starts.
+    ///
+    /// Without a candidate where the temporary log can start, the temporary log is empty, so
+    /// nothing is replayed (see the crate documentation).
     pub(crate) async fn open<StorageItemHandler>(
         write_buffer_size: usize,
         mut storage_item_handler: StorageItemHandler,
@@ -194,45 +310,156 @@ where
     where
         StorageItemHandler: FnMut(ReplayedStorageItem) -> Result<(), ClientDatabaseError>,
     {
-        let mut permanent_log_stream =
+        let permanent_log_stream =
             LogStream::<_, StorageItemPermanent>::new(&storage_backend).await?;
         let database_parameters = permanent_log_stream.database_parameters();
+        let page_group_size = database_parameters.page_group_size;
         let page_group_headers =
             read_page_group_headers(&storage_backend, database_parameters).await?;
-        // TODO: Once temporary page groups are freed, the temporary log no longer starts in its
-        //  first page group. Where it starts has to be recorded, since freed page groups keep
-        //  valid headers. The header of a temporary page group needs the link to the last
-        //  committed permanent storage item, which the writer has to track for that, so permanent
-        //  storage items whose commits were freed are still replayed.
-        let mut temporary_log_stream =
-            LogStream::<_, StorageItemTemporary>::new(&permanent_log_stream).await?;
-        let mut last_committed_link = StorageItemLink::NONE;
-        while let Some((arg, _link)) = temporary_log_stream.next().await? {
-            let StorageItemTemporary::Commit(StorageItemTemporaryCommit { link }) =
-                arg.storage_item
-            else {
-                storage_item_handler(ReplayedStorageItem::Temporary(arg))?;
+        let page_group_header = |page_group_index: u32| {
+            page_group_headers
+                .get(usize::try_from(page_group_index).ok()?)
+                .copied()
+                .flatten()
+        };
+        let mut candidates = (0..)
+            .zip(&page_group_headers)
+            .filter_map(|(page_group_index, maybe_header)| {
+                let header = (*maybe_header)?;
+                header.maybe_temporary_header?;
+
+                Some((header.sequence_number, page_group_index))
+            })
+            .collect::<Vec<_>>();
+        // The highest sequence number first
+        candidates.sort_unstable_by(|left, right| right.cmp(left));
+        let mut tried_candidates = Vec::new();
+        let next_candidate = |tried_candidates: &[u32]| {
+            candidates
+                .iter()
+                .map(|&(_sequence_number, page_group_index)| page_group_index)
+                .find(|page_group_index| !tried_candidates.contains(page_group_index))
+        };
+        // A failed attempt replayed a part of the permanent log, which is read again from its
+        // beginning for the next one
+        let mut maybe_permanent_log_stream = Some(permanent_log_stream);
+        let mut maybe_candidate = next_candidate(&tried_candidates);
+        let (replayed_logs, base_block_page_offset) = loop {
+            // The page group the temporary log starts in with its header that is accepted as it
+            // is (`None` for the first temporary page group, where the log starts with the header),
+            // the committed link and the base block
+            let (maybe_start_header, committed_link, base_block_page_offset) =
+                if let Some(candidate) = maybe_candidate {
+                    tried_candidates.push(candidate);
+                    let base_block_page_offset = page_group_header(candidate)
+                        .and_then(|header| header.maybe_temporary_header)
+                        .expect(
+                            "Candidates and page groups whose headers the temporary log accepted \
+                            have temporary headers; qed",
+                        )
+                        .base_block_page_offset;
+                    let start_page_group_index = base_block_page_offset.page_offset().map_or(
+                        PageGroupKind::Temporary.first_page_group_index(),
+                        |page_offset| page_offset / page_group_size,
+                    );
+                    let Some((start_header, start_temporary_header)) =
+                        page_group_header(start_page_group_index)
+                            .and_then(|header| Some((header, header.maybe_temporary_header?)))
+                    else {
+                        debug!(
+                            candidate,
+                            start_page_group_index,
+                            "Base block of the candidate is not in a temporary page group"
+                        );
+                        maybe_candidate = next_candidate(&tried_candidates);
+                        continue;
+                    };
+
+                    (
+                        Some((start_page_group_index, start_header)),
+                        start_temporary_header.committed_link,
+                        base_block_page_offset,
+                    )
+                } else {
+                    // The first temporary page group only starts the log with the first header of
+                    // the log, which is a candidate that works, so the log is empty. Headers of the
+                    // old log keep higher sequence numbers, so later opens try them first until
+                    // their page groups are reused, which costs time, but replays nothing.
+                    if !candidates.is_empty() {
+                        warn!("No valid temporary log start was found, the database starts empty");
+                    }
+
+                    (None, StorageItemLink::NONE, BaseBlockPageOffset::NONE)
+                };
+
+            storage_item_handler(ReplayedStorageItem::Start {
+                has_base_block: base_block_page_offset != BaseBlockPageOffset::NONE,
+            })?;
+            let permanent_log_stream = match maybe_permanent_log_stream.take() {
+                Some(permanent_log_stream) => permanent_log_stream,
+                None => LogStream::<_, StorageItemPermanent>::new(&storage_backend).await?,
+            };
+            let temporary_log_stream = match maybe_start_header {
+                Some((start_page_group_index, start_header)) => {
+                    LogStream::<_, StorageItemTemporary>::new_after_header(
+                        &permanent_log_stream,
+                        start_page_group_index,
+                        &start_header,
+                    )
+                    .await?
+                }
+                None => LogStream::<_, StorageItemTemporary>::new(&permanent_log_stream).await?,
+            };
+            let maybe_replayed_logs = replay_logs(
+                permanent_log_stream,
+                temporary_log_stream,
+                committed_link,
+                base_block_page_offset,
+                &mut storage_item_handler,
+            )
+            .await?;
+
+            let Some(candidate) = maybe_candidate else {
+                let replayed_logs = maybe_replayed_logs.expect(
+                    "Without a committed link and a base block replay always succeeds; qed",
+                );
+                break (replayed_logs, base_block_page_offset);
+            };
+            let Some(replayed_logs) = maybe_replayed_logs else {
+                debug!(
+                    candidate,
+                    ?base_block_page_offset,
+                    "Replay can't start at the base block of the candidate"
+                );
+                maybe_candidate = next_candidate(&tried_candidates);
                 continue;
             };
-
-            if let Some((permanent_arg, permanent_link)) = permanent_log_stream.next().await?
-                && permanent_link == link
-            {
-                storage_item_handler(ReplayedStorageItem::Permanent(permanent_arg))?;
-                last_committed_link = link;
-                continue;
+            let reached_page_group_indices = replayed_logs
+                .temporary_log_stream
+                .reached_page_group_indices();
+            if reached_page_group_indices.contains(&candidate) {
+                break (replayed_logs, base_block_page_offset);
             }
+            debug!(
+                candidate,
+                ?reached_page_group_indices,
+                "Temporary log doesn't reach the page group of the candidate"
+            );
+            maybe_candidate = reached_page_group_indices
+                .last()
+                .copied()
+                .filter(|page_group_index| !tried_candidates.contains(page_group_index))
+                .or_else(|| next_candidate(&tried_candidates));
+        };
 
-            // The commit doesn't link to the next permanent storage item, like when that one was
-            // lost in a crash while its commit reached the disk
-            permanent_log_stream.end_before_last_entry();
-            temporary_log_stream.end_before_last_entry();
-            break;
-        }
-
+        let ReplayedLogs {
+            permanent_log_stream,
+            temporary_log_stream,
+            last_committed_link,
+        } = replayed_logs;
         let (permanent_log_end, mut used_page_groups) = permanent_log_stream.finish();
         let (temporary_log_end, temporary_page_groups) = temporary_log_stream.finish();
-        used_page_groups.extend(temporary_page_groups);
+        used_page_groups.extend_from_slice(&temporary_page_groups);
         used_page_groups.sort_unstable();
         if let Some(&[page_group_index, _]) = used_page_groups
             .array_windows()
@@ -252,7 +479,7 @@ where
         // left from a tail of the log that was cut off after a crash and go first too.
         free_page_groups.sort_unstable_by_key(|&(maybe_header, page_group_index)| {
             let maybe_sequence_number = maybe_header.and_then(|header| {
-                (header.page_group_kind == PageGroupKind::Temporary
+                (header.maybe_temporary_header.is_some()
                     && header.sequence_number < temporary_log_end.next_sequence_number)
                     .then_some(header.sequence_number)
             });
@@ -277,6 +504,8 @@ where
                 PageGroupKind::Permanent => permanent_log_end,
                 PageGroupKind::Temporary => temporary_log_end,
             },
+            temporary_page_groups: VecDeque::from(temporary_page_groups),
+            base_block_page_offset,
             free_page_groups,
             pending_commit: None,
             last_committed_link,
@@ -358,8 +587,10 @@ where
     where
         SI: UniqueStorageItem,
     {
-        // The write may not have reached the storage backend yet
-        if let Some(item_pages) = self.write_buffer.iter().find_map(|entry| {
+        // The write may not have reached the storage backend yet. Entries of older writes at the
+        // same location may be left from before its page group was freed and reused, the newest
+        // one is the storage item at that location.
+        if let Some(item_pages) = self.write_buffer.iter().rev().find_map(|entry| {
             if let WriteBufferEntry::Occupied {
                 location,
                 item_pages,
@@ -444,6 +675,71 @@ where
             .inspect_err(|_error| {
                 self.had_write_failure = true;
             })
+    }
+
+    /// Whether the base block recorded in the next temporary page group header is in the page
+    /// group of `page_offset`
+    pub(super) fn is_base_block_in_page_group_of(&self, page_offset: u32) -> bool {
+        let page_group_size = self.database_parameters.page_group_size;
+
+        self.base_block_page_offset
+            .page_offset()
+            .is_some_and(|base_block_page_offset| {
+                base_block_page_offset / page_group_size == page_offset / page_group_size
+            })
+    }
+
+    /// Whether the storage item at `page_offset` is in a temporary page group in front of the page
+    /// group of the base block at `base_block_page_offset`
+    pub(super) fn is_in_front_of_base_block(
+        &self,
+        page_offset: u32,
+        base_block_page_offset: u32,
+    ) -> bool {
+        let page_group_size = self.database_parameters.page_group_size;
+        let page_group_index = page_offset / page_group_size;
+        let base_block_page_group_index = base_block_page_offset / page_group_size;
+
+        self.temporary_page_groups
+            .iter()
+            .take_while(|&&index| index != base_block_page_group_index)
+            .any(|&index| index == page_group_index)
+    }
+
+    /// Record the base block at `page_offset` in the next temporary page group header, which frees
+    /// temporary page groups in front of its page group.
+    ///
+    /// Nothing that is still needed may be in those page groups.
+    pub(super) fn set_base_block(&mut self, page_offset: u32) {
+        self.base_block_page_offset = BaseBlockPageOffset::new(page_offset);
+    }
+
+    /// Move temporary page groups in front of the page group of the base block to the back of free
+    /// page groups
+    fn free_temporary_page_groups_in_front_of_base_block(&mut self) {
+        let Some(base_block_page_offset) = self.base_block_page_offset.page_offset() else {
+            return;
+        };
+        let base_block_page_group_index =
+            base_block_page_offset / self.database_parameters.page_group_size;
+        if !self
+            .temporary_page_groups
+            .contains(&base_block_page_group_index)
+        {
+            error!(
+                base_block_page_offset,
+                "Base block is not in a temporary page group of the log, this is an implementation \
+                bug"
+            );
+            return;
+        }
+
+        while let Some(&page_group_index) = self.temporary_page_groups.front()
+            && page_group_index != base_block_page_group_index
+        {
+            self.temporary_page_groups.pop_front();
+            self.free_page_groups.push_back(page_group_index);
+        }
     }
 
     /// Write the commit left pending by a dropped future, if there is one
@@ -583,7 +879,7 @@ where
                     PageGroupHeaderPrefix::new(self.database_parameters, page_group_kind)
                         .map_err(io::Error::other)?,
                     self.last_committed_link,
-                    BaseBlockPageOffset::NONE,
+                    self.base_block_page_offset,
                 ),
             })
         } else {
@@ -618,6 +914,9 @@ where
             );
             log_end.page_group_index = page_group_index;
             log_end.inner_next_page_offset = 0;
+            if page_group_kind == PageGroupKind::Temporary {
+                self.temporary_page_groups.push_back(page_group_index);
+            }
         } else {
             // Add a page that corresponds to the page group header
             log_end.inner_next_page_offset +=
@@ -651,6 +950,11 @@ where
             && container.storage_item.as_next_page_group().is_none()
         {
             self.pending_commit = Some(link);
+        }
+        // Reaching the header in the temporary log implies that everything in front of it is there,
+        // so the base block recorded in it is where replay can start
+        if page_group_kind == PageGroupKind::Temporary && maybe_page_group_header.is_some() {
+            self.free_temporary_page_groups_in_front_of_base_block();
         }
         let location = WriteLocation {
             page_offset,

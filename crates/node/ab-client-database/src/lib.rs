@@ -17,12 +17,13 @@
 //! permanent page groups, and are freed whole once nothing in them is needed anymore. The database
 //! starts with one permanent and one temporary page group.
 //!
-//! Page groups of each kind form an append-only log, starting with the first page group of that
-//! kind. A page group holds storage items, each occupying whole pages: a header first, then storage
-//! items in the order they were written. The last page is left for a "next page group" storage
-//! item, which names the page group the log continues in. Every storage item holds its sequence
-//! number and a link to the previous storage item of the log, so the log can only be read in the
-//! order it was written.
+//! Page groups of each kind form an append-only log. The permanent log starts with the first page
+//! group, the temporary log with the first temporary page group, until temporary page groups are
+//! freed (see below). A page group holds storage items, each occupying whole pages: a header first,
+//! then storage items in the order they were written. The last page is left for a "next page group"
+//! storage item, which names the page group the log continues in. Every storage item holds its
+//! sequence number and a link to the previous storage item of the log, so the log can only be read
+//! in the order it was written.
 //!
 //! Right after each permanent storage item, a commit entry that links to it is written to the
 //! temporary log, which effectively determines the end of the permanent log. This allows replaying
@@ -38,13 +39,26 @@
 //! to permanent page groups once, and the headers after the last page go to a temporary storage
 //! item.
 //!
-//! [`ClientDatabase::open()`] reads both logs, one page group of each at a time, and reconstructs
-//! the state in memory by replaying storage items. Page groups on neither log are free, and the
-//! ones with the oldest data are reused first, so freed data stays intact as long as possible.
+//! The block lifecycle in [`ClientDatabaseOptions`] describes which blocks are kept in memory and
+//! when they are written to disk. The oldest block kept in memory is the base block, the other
+//! blocks kept in memory descend from it. Blocks are written after their parents, so temporary page
+//! groups in front of the page group of the base block (in the order of the temporary log) don't
+//! hold any of them. The only storage items there that are still needed are the latest copies of
+//! segment headers and super segment headers after the last page and of the highest local segment
+//! indices of shards, which are written again before the base block moves to another page group.
+//! The header of every temporary page group records the base block at the time it was written and
+//! the link to the last permanent storage item committed in front of it, and once it is written,
+//! temporary page groups in front of the page group of that base block are freed.
+//!
+//! [`ClientDatabase::open()`] reads the header of every page group, then both logs, one page group
+//! of each at a time, and reconstructs the state in memory by replaying storage items. The
+//! temporary log starts at the header of the page group of the base block recorded in the newest
+//! temporary page group header, and blocks in front of the base block are skipped. Before that, the
+//! permanent log is replayed up to the storage item committed in front of the header the temporary
+//! log starts at, the commits after it replay the rest. Page groups on neither log are free, and
+//! the ones with the oldest data are reused first, so freed data stays intact as long as possible.
 //! Writing continues after the last storage item of the temporary log and the last committed
-//! permanent storage item, overwriting whatever is left there. The block lifecycle in
-//! [`ClientDatabaseOptions`] describes which blocks are kept in memory and when they are written to
-//! disk.
+//! permanent storage item, overwriting whatever is left there.
 //!
 //! ## Design constraints
 //!
@@ -72,14 +86,29 @@
 //! random value chosen when the database was opened or formatted. A storage item that continues the
 //! log, but can't be decoded or is not valid where it is, is an error though, since checksums leave
 //! nothing but a bug as the cause, like a change of the format without a change of the database
-//! version. Blocks are different: replay keeps the first block it replays, blocks with the same
-//! parent and number as that block and descendants of kept blocks, and skips other blocks rather
-//! than treating them as errors. Pruning and confirmation are not recorded either,
-//! [`ClientDatabase::open()`] prunes and confirms blocks again as it replays them, and the best
-//! block after opening doesn't have to be the best block before shutdown. The same data may also
-//! end up written more than once (for example, when a future that wrote it is dropped before the
-//! state in memory is updated, or when page groups are compacted or recycled), which
-//! [`ClientDatabase::open()`] handles by replaying it once.
+//! version. Blocks are different: replay keeps the base block recorded in the temporary page group
+//! header it starts from and descendants of kept blocks, and skips other blocks rather than
+//! treating them as errors. Only when that header records no base block, which it does when it was
+//! written before any block was persisted at the back of the retained blocks, the first block
+//! replayed is kept together with blocks that have the same parent and number. A block that
+//! replaces block 0 is kept as well, with or without a base block (see [`ClientDatabase::open()`]).
+//! Pruning and confirmation are not recorded either, [`ClientDatabase::open()`] prunes and confirms
+//! blocks again as it replays them, and the best block after opening doesn't have to be the best
+//! block before shutdown. The same data may also end up written more than once (for example, when a
+//! future that wrote it is dropped before the state in memory is updated, or when it is written
+//! again before the page group with its latest copy is freed), which [`ClientDatabase::open()`]
+//! handles by replaying it once.
+//!
+//! Freeing doesn't wait for writes to complete either. A temporary page group header that records a
+//! base block may reach the disk while writes in front of it are lost, so that the temporary log
+//! doesn't reach it. Replay then starts at the base block recorded in the header of the last page
+//! group the temporary log reaches, which is older. Page groups between the two were freed in
+//! memory, but they are still intact on disk: freed page groups are reused oldest first, and the
+//! storage backend is expected to have plenty of free space, so that writes that are in flight when
+//! a page group is freed complete long before it is reused. Nothing else bounds how long a write
+//! may stay in flight. If the temporary log can't start at any temporary page group header anyway,
+//! the database starts empty and the node re-syncs, rather than failing to open and having to be
+//! formatted again.
 //!
 //! Storage backend read and write errors are fatal by design: if the storage backend fails, the
 //! node is broken and can't make progress anyway, so it is expected to stop. Nothing tries to
@@ -1476,21 +1505,26 @@ impl PagedHeader for SuperSegmentHeader {
     }
 }
 
-/// Pages of headers of one kind in permanent page groups
+/// Pages of headers of one kind in permanent page groups and the headers after the last page in
+/// temporary page groups
 #[derive(Debug, Default)]
 struct HeaderPages {
     /// The number of headers in pages, from the first header
     num_headers: usize,
+    /// Page offset of the latest temporary storage item with headers after the last page, `None`
+    /// if it was followed by a page
+    maybe_temporary_page_offset: Option<u32>,
 }
 
 impl HeaderPages {
-    /// Check `headers` of a replayed storage item of `page_group_kind`, which must start right
-    /// after the headers in pages. A permanent storage item must be a full page, its headers are in
-    /// pages afterwards.
+    /// Check `headers` of a replayed storage item of `page_group_kind` at `page_offset`, which must
+    /// start right after the headers in pages. A permanent storage item must be a full page, its
+    /// headers are in pages afterwards.
     fn check_read<Header>(
         &mut self,
         headers: &[Header],
         page_group_kind: PageGroupKind,
+        page_offset: u32,
     ) -> Result<(), InvalidStorageItemError>
     where
         Header: PagedHeader,
@@ -1510,8 +1544,14 @@ impl HeaderPages {
                 num_headers_in_pages: self.num_headers,
             });
         }
-        if page_group_kind == PageGroupKind::Permanent {
-            self.num_headers += num_headers_per_page;
+        match page_group_kind {
+            PageGroupKind::Permanent => {
+                self.num_headers += num_headers_per_page;
+                self.maybe_temporary_page_offset = None;
+            }
+            PageGroupKind::Temporary => {
+                self.maybe_temporary_page_offset = Some(page_offset);
+            }
         }
 
         Ok(())
@@ -1554,22 +1594,47 @@ impl HeaderPages {
             // Only the last chunk can be shorter than a page
             if entries.len() < num_headers_per_page {
                 storage_backend_adapter
-                    .write_storage_item(Header::temporary_storage_item(StorageItemSlice {
-                        entries,
-                    }))
+                    .write_storage_item_on_submitted(
+                        Header::temporary_storage_item(StorageItemSlice { entries }),
+                        |location| {
+                            self.maybe_temporary_page_offset = Some(location.page_offset);
+                        },
+                    )
                     .await?;
                 continue;
             }
 
-            let num_headers = &mut self.num_headers;
             storage_backend_adapter
                 .write_storage_item_on_submitted(
                     Header::permanent_storage_item(StorageItemSlice { entries }),
                     |_location| {
-                        *num_headers += num_headers_per_page;
+                        self.num_headers += num_headers_per_page;
+                        self.maybe_temporary_page_offset = None;
                     },
                 )
                 .await?;
+        }
+
+        Ok(())
+    }
+
+    /// Write the headers after the last page of `headers` again if their latest copy is in a
+    /// temporary page group in front of the page group of the base block at
+    /// `base_block_page_offset`
+    async fn write_again_in_front_of_base_block<Header, StorageBackend>(
+        &mut self,
+        storage_backend_adapter: &mut StorageBackendAdapter<StorageBackend>,
+        headers: &[Header],
+        base_block_page_offset: u32,
+    ) -> io::Result<()>
+    where
+        Header: PagedHeader,
+        StorageBackend: ClientDatabaseStorageBackend,
+    {
+        if self.maybe_temporary_page_offset.is_some_and(|page_offset| {
+            storage_backend_adapter.is_in_front_of_base_block(page_offset, base_block_page_offset)
+        }) {
+            self.write(storage_backend_adapter, headers, &[]).await?;
         }
 
         Ok(())
@@ -1611,6 +1676,64 @@ impl ShardMaxLocalSegmentIndices {
     }
 }
 
+/// The highest local segment index of a shard in storage items whose writes were submitted
+#[derive(Debug, Copy, Clone)]
+struct WrittenShardMaxLocalSegmentIndex {
+    local_segment_index: LocalSegmentIndex,
+    /// Page offset of the latest storage item with `local_segment_index`
+    page_offset: u32,
+}
+
+/// The highest local segment index of each shard in storage items whose writes were submitted, with
+/// the location of the latest of them
+#[derive(Debug, Default)]
+struct WrittenShardMaxLocalSegmentIndices {
+    entries: BTreeMap<ShardIndex, WrittenShardMaxLocalSegmentIndex>,
+}
+
+impl WrittenShardMaxLocalSegmentIndices {
+    /// Whether `shard_index` has no local segment index yet or `local_segment_index` is higher than
+    /// its highest one
+    fn is_higher(&self, shard_index: ShardIndex, local_segment_index: LocalSegmentIndex) -> bool {
+        self.entries
+            .get(&shard_index)
+            .is_none_or(|entry| entry.local_segment_index < local_segment_index)
+    }
+
+    /// Add `local_segment_index` of `shard_index` written in a storage item at `page_offset`, which
+    /// becomes the latest location of the highest local segment index unless it is lower
+    fn add(
+        &mut self,
+        shard_index: ShardIndex,
+        local_segment_index: LocalSegmentIndex,
+        page_offset: u32,
+    ) {
+        let new_entry = WrittenShardMaxLocalSegmentIndex {
+            local_segment_index,
+            page_offset,
+        };
+        self.entries
+            .entry(shard_index)
+            .and_modify(|entry| {
+                if entry.local_segment_index <= local_segment_index {
+                    *entry = new_entry;
+                }
+            })
+            .or_insert(new_entry);
+    }
+
+    /// The highest local segment indices without their locations
+    fn to_shard_max_local_segment_indices(&self) -> ShardMaxLocalSegmentIndices {
+        ShardMaxLocalSegmentIndices {
+            max_local_segment_indices: self
+                .entries
+                .iter()
+                .map(|(&shard_index, entry)| (shard_index, entry.local_segment_index))
+                .collect(),
+        }
+    }
+}
+
 /// Storage backend adapter and the state that changes when writes are submitted rather than after
 /// them
 #[derive(Debug)]
@@ -1618,8 +1741,91 @@ struct Writer<StorageBackend> {
     storage_backend_adapter: StorageBackendAdapter<StorageBackend>,
     segment_header_pages: HeaderPages,
     super_segment_header_pages: HeaderPages,
-    /// The highest local segment index of each shard in storage items whose writes were submitted
-    shard_max_local_segment_indices: ShardMaxLocalSegmentIndices,
+    shard_max_local_segment_indices: WrittenShardMaxLocalSegmentIndices,
+}
+
+impl<StorageBackend> Writer<StorageBackend>
+where
+    StorageBackend: ClientDatabaseStorageBackend,
+{
+    /// Make the block at `base_block_page_offset` the base block, which frees temporary page groups
+    /// in front of its page group once the temporary log moves to a new page group.
+    ///
+    /// The latest copies of the highest local segment indices of shards and of headers after the
+    /// last page that are in those page groups are written again first, all other storage items
+    /// there are not needed anymore once memory is truncated to the base block. A future dropped
+    /// before the base block is set leaves nothing freed, the next call writes what is left.
+    ///
+    /// A commit left pending by a dropped future is written before anything else, since headers
+    /// after the last page are not written again once the write of a page of them was submitted,
+    /// but they are only replayed in that page once its commit is.
+    async fn set_base_block(
+        &mut self,
+        base_block_page_offset: u32,
+        segment_headers: &[SegmentHeader],
+        super_segment_headers: &[SuperSegmentHeader],
+    ) -> io::Result<()> {
+        let storage_backend_adapter = &mut self.storage_backend_adapter;
+        // Everything in front of the page group of the base block was already written again
+        if storage_backend_adapter.is_base_block_in_page_group_of(base_block_page_offset) {
+            storage_backend_adapter.set_base_block(base_block_page_offset);
+            return Ok(());
+        }
+
+        storage_backend_adapter.write_pending_commit().await?;
+
+        let entries_to_write = self
+            .shard_max_local_segment_indices
+            .entries
+            .iter()
+            .filter(|(_shard_index, entry)| {
+                storage_backend_adapter
+                    .is_in_front_of_base_block(entry.page_offset, base_block_page_offset)
+            })
+            .map(|(&shard_index, entry)| ShardMaxLocalSegmentIndex {
+                shard_index,
+                local_segment_index: Unaligned::from(entry.local_segment_index),
+            })
+            .collect::<Vec<_>>();
+        if !entries_to_write.is_empty() {
+            let shard_max_local_segment_indices = &mut self.shard_max_local_segment_indices;
+            storage_backend_adapter
+                .write_storage_item_on_submitted(
+                    StorageItemTemporary::ShardMaxLocalSegmentIndices(StorageItemSlice {
+                        entries: entries_to_write.clone(),
+                    }),
+                    |location| {
+                        for entry in entries_to_write {
+                            shard_max_local_segment_indices.add(
+                                entry.shard_index,
+                                entry.local_segment_index.as_inner(),
+                                location.page_offset,
+                            );
+                        }
+                    },
+                )
+                .await?;
+        }
+
+        self.segment_header_pages
+            .write_again_in_front_of_base_block(
+                storage_backend_adapter,
+                segment_headers,
+                base_block_page_offset,
+            )
+            .await?;
+        self.super_segment_header_pages
+            .write_again_in_front_of_base_block(
+                storage_backend_adapter,
+                super_segment_headers,
+                base_block_page_offset,
+            )
+            .await?;
+
+        storage_backend_adapter.set_base_block(base_block_page_offset);
+
+        Ok(())
+    }
 }
 
 // TODO: Hide implementation details
@@ -1904,13 +2110,18 @@ where
 /// Blocks that [`Replay::add_block()`] keeps in addition to children of blocks it kept before
 #[derive(Debug, Copy, Clone)]
 enum ReplayRoot {
-    /// No block was kept yet, the first block replayed is kept
+    /// No block was kept yet, the first block replayed is kept together with its siblings
     FirstBlock,
+    /// No block was kept yet, the first block replayed is the base block, which is kept without
+    /// its siblings
+    BaseBlock,
     /// Children of the block with `parent_root`, which is not kept itself, at `block_number`
     ChildrenOf {
         parent_root: BlockRoot,
         block_number: BlockNumber,
     },
+    /// Nothing, the base block was kept already
+    Nothing,
 }
 
 /// State that [`ClientDatabase::open()`] reconstructs from storage items, with one method per
@@ -1929,23 +2140,24 @@ where
     segment_header_pages: HeaderPages,
     super_segment_headers_cache: SuperSegmentHeadersCache,
     super_segment_header_pages: HeaderPages,
-    shard_max_local_segment_indices: ShardMaxLocalSegmentIndices,
+    shard_max_local_segment_indices: WrittenShardMaxLocalSegmentIndices,
 }
 
 impl<'a, Block> Replay<'a, Block>
 where
     Block: GenericOwnedBlock,
 {
-    /// Nothing replayed yet
+    /// Nothing replayed yet, the first block replayed is kept like `root` describes
     fn new(
         options: &'a ClientDatabaseInnerOptions,
         chain_parameters: StorageItemPermanentChainParameters,
+        root: ReplayRoot,
     ) -> Self {
         Self {
             options,
             chain_parameters,
             has_chain_parameters: false,
-            root: ReplayRoot::FirstBlock,
+            root,
             state_data: StateData {
                 fork_tips: VecDeque::new(),
                 block_roots: HashMap::default(),
@@ -1960,7 +2172,7 @@ where
                 super_segment_headers_cache: Vec::new(),
             },
             super_segment_header_pages: HeaderPages::default(),
-            shard_max_local_segment_indices: ShardMaxLocalSegmentIndices::default(),
+            shard_max_local_segment_indices: WrittenShardMaxLocalSegmentIndices::default(),
         }
     }
 
@@ -1970,6 +2182,15 @@ where
         storage_item: ReplayedStorageItem,
     ) -> Result<(), ClientDatabaseError> {
         match storage_item {
+            ReplayedStorageItem::Start { has_base_block } => {
+                let root = if has_base_block {
+                    ReplayRoot::BaseBlock
+                } else {
+                    ReplayRoot::FirstBlock
+                };
+                *self = Self::new(self.options, self.chain_parameters, root);
+                Ok(())
+            }
             ReplayedStorageItem::Permanent(StorageItemHandlerArg {
                 storage_item,
                 page_offset,
@@ -2031,7 +2252,7 @@ where
                             PageGroupKind::Temporary,
                         ),
                     StorageItemTemporary::ShardMaxLocalSegmentIndices(storage_item) => {
-                        self.add_shard_max_local_segment_indices(storage_item);
+                        self.add_shard_max_local_segment_indices(storage_item, page_offset);
                         Ok(())
                     }
                 }
@@ -2093,8 +2314,8 @@ where
                 header.header().prefix.number
             });
 
-        // A block other than block 1 on top of block 0 replaces it, like in
-        // `ClientDatabase::persist_block()` when syncing on top of a fresh database
+        // A block other than block 1 on top of block 0 replaces it, also when block 0 is the base
+        // block, like in `ClientDatabase::persist_block()` when syncing on top of a fresh database
         if maybe_best_number == Some(BlockNumber::ZERO) && block_number != BlockNumber::ONE {
             self.state_data.blocks.clear();
             self.state_data.block_roots.clear();
@@ -2102,30 +2323,37 @@ where
             maybe_best_number = None;
         }
 
-        // Only descendants of the first block replayed and of its siblings are kept
-        match self.root {
+        // Only the first block replayed, descendants of it and, unless it is the base block, of its
+        // siblings are kept
+        let is_kept = match self.root {
             ReplayRoot::FirstBlock => {
                 self.root = ReplayRoot::ChildrenOf {
                     parent_root,
                     block_number,
                 };
+                true
+            }
+            ReplayRoot::BaseBlock => {
+                self.root = ReplayRoot::Nothing;
+                true
             }
             ReplayRoot::ChildrenOf {
                 parent_root: root_parent_root,
                 block_number: root_block_number,
             } => {
-                let is_root_sibling =
-                    parent_root == root_parent_root && block_number == root_block_number;
-                if !is_root_sibling && !self.state_data.block_roots.contains_key(&parent_root) {
-                    debug!(
-                        %block_number,
-                        %block_root,
-                        %parent_root,
-                        "Skipping replayed block whose parent is not kept"
-                    );
-                    return Ok(());
-                }
+                (parent_root == root_parent_root && block_number == root_block_number)
+                    || self.state_data.block_roots.contains_key(&parent_root)
             }
+            ReplayRoot::Nothing => self.state_data.block_roots.contains_key(&parent_root),
+        };
+        if !is_kept {
+            debug!(
+                %block_number,
+                %block_root,
+                %parent_root,
+                "Skipping replayed block whose parent is not kept"
+            );
+            return Ok(());
         }
 
         let block_offset = if let Some(best_number) = maybe_best_number
@@ -2221,7 +2449,7 @@ where
         page_group_kind: PageGroupKind,
     ) -> Result<(), ClientDatabaseError> {
         self.segment_header_pages
-            .check_read(&storage_item.entries, page_group_kind)
+            .check_read(&storage_item.entries, page_group_kind, page_offset)
             .map_err(|error| ClientDatabaseError::InvalidStorageItem {
                 storage_item: "segment headers",
                 page_offset,
@@ -2250,7 +2478,7 @@ where
         page_group_kind: PageGroupKind,
     ) -> Result<(), ClientDatabaseError> {
         self.super_segment_header_pages
-            .check_read(&storage_item.entries, page_group_kind)
+            .check_read(&storage_item.entries, page_group_kind, page_offset)
             .map_err(|error| ClientDatabaseError::InvalidStorageItem {
                 storage_item: "super segment headers",
                 page_offset,
@@ -2270,16 +2498,19 @@ where
         Ok(())
     }
 
+    /// Add the highest local segment indices of shards of a storage item at `page_offset`
     fn add_shard_max_local_segment_indices(
         &mut self,
         storage_item: StorageItemSlice<ShardMaxLocalSegmentIndex>,
+        page_offset: u32,
     ) {
-        self.shard_max_local_segment_indices.add_entries(
-            storage_item
-                .entries
-                .iter()
-                .map(|entry| (entry.shard_index, entry.local_segment_index.as_inner())),
-        );
+        for entry in &storage_item.entries {
+            self.shard_max_local_segment_indices.add(
+                entry.shard_index,
+                entry.local_segment_index.as_inner(),
+                page_offset,
+            );
+        }
     }
 }
 
@@ -2926,16 +3157,19 @@ where
                         StorageItemTemporary::ShardMaxLocalSegmentIndices(StorageItemSlice {
                             entries: entries_to_write,
                         }),
-                        |_location| {
-                            // Changed entries that are not written are not higher than the ones
-                            // whose writes were submitted before
-                            shard_max_local_segment_indices.add_entries(
-                                changed_entries.iter().map(
-                                    |(&shard_index, &local_segment_index)| {
-                                        (shard_index, local_segment_index)
-                                    },
-                                ),
-                            );
+                        |location| {
+                            // The same entries as written, nothing changed in between
+                            for (&shard_index, &local_segment_index) in &changed_entries {
+                                if shard_max_local_segment_indices
+                                    .is_higher(shard_index, local_segment_index)
+                                {
+                                    shard_max_local_segment_indices.add(
+                                        shard_index,
+                                        local_segment_index,
+                                        location.page_offset,
+                                    );
+                                }
+                            }
                         },
                     )
                     .await?;
@@ -2977,14 +3211,19 @@ where
     ///
     /// NOTE: The database needs to be formatted with [`Self::format()`] before it can be used.
     ///
-    /// Opening replays storage items in the order they were written. The first block replayed is
-    /// kept together with other blocks that have the same parent and number, any other block is
+    /// Opening replays storage items in the order they were written, starting at the temporary page
+    /// group header described in the crate documentation, and starts empty without such a header.
+    /// The base block is the one recorded in that header: blocks in front of it are skipped and it
+    /// is kept. Only when that header records no base block, which it does when it was written
+    /// before any block was persisted at the back of the retained blocks, the first block replayed
+    /// is kept together with other blocks that have the same parent and number. Any other block is
     /// only kept if its parent is kept and is skipped otherwise. A block other than block 1
-    /// replayed while block 0 is the best block replaces block 0 and is kept like the first block
-    /// replayed, which is what persisting it on top of a fresh database did. Every block kept at a
-    /// new highest block number is handled like a new best block: forks are adjusted towards it,
-    /// other blocks at block offset `block_confirmation_depth - 1` are pruned, then the block at
-    /// block offset `block_confirmation_depth` is confirmed (see the block lifecycle in
+    /// replayed while block 0 is the best block replaces block 0, also when block 0 is the base
+    /// block, and is kept like the first block replayed without a base block, which is what
+    /// persisting it on top of a fresh database did. Every block kept at a new highest block number
+    /// is handled like a new best block: forks are adjusted towards it, other blocks at block
+    /// offset `block_confirmation_depth - 1` are pruned, then the block at block offset
+    /// `block_confirmation_depth` is confirmed (see the block lifecycle in
     /// [`ClientDatabaseOptions`]). Blocks below the retention horizon are not dropped yet, that
     /// happens once the next new best block is imported. The best block after opening is the last
     /// block kept at the highest block number. It may be behind or on a different fork than the
@@ -3025,7 +3264,7 @@ where
             block_confirmation_depth,
         };
 
-        let mut replay = Replay::new(&inner_options, chain_parameters);
+        let mut replay = Replay::new(&inner_options, chain_parameters, ReplayRoot::FirstBlock);
         let mut storage_backend_adapter = StorageBackendAdapter::open(
             write_buffer_size,
             |storage_item| replay.add_storage_item(storage_item),
@@ -3114,7 +3353,8 @@ where
             data: state_data,
             segment_headers_cache,
             super_segment_headers_cache,
-            shard_max_local_segment_indices: shard_max_local_segment_indices.clone(),
+            shard_max_local_segment_indices: shard_max_local_segment_indices
+                .to_shard_max_local_segment_indices(),
             writer: AsyncRwLock::new(Writer {
                 storage_backend_adapter,
                 segment_header_pages,
@@ -3249,6 +3489,21 @@ where
         //  are satisfied. If not, blocking read locks in other places will cause issues.
         let state = AsyncRwLockWriteGuard::downgrade_to_upgradable(state);
 
+        // The single block at the back of retained blocks is the base block once it is persisted,
+        // all other retained blocks descend from it and are written after it
+        let maybe_base_block_page_offset = state.data.blocks.back().and_then(|block_forks| {
+            if let [block] = block_forks.as_slice()
+                && let FullBlock::Persisted {
+                    header: _,
+                    write_location,
+                } = block.full_block()
+            {
+                Some(write_location.page_offset)
+            } else {
+                None
+            }
+        });
+
         let mut blocks_to_persist = Vec::new();
         for block_offset in u64::from(options.soft_confirmation_depth) as usize.. {
             let Some(fork_blocks) = state.data.blocks.get(block_offset) else {
@@ -3296,6 +3551,18 @@ where
         let mut persisted_blocks = Vec::with_capacity(blocks_to_persist.len());
         {
             let mut writer = state.writer.write().await;
+
+            if let Some(base_block_page_offset) = maybe_base_block_page_offset {
+                writer
+                    .set_base_block(
+                        base_block_page_offset,
+                        &state.segment_headers_cache.segment_headers_cache,
+                        &state
+                            .super_segment_headers_cache
+                            .super_segment_headers_cache,
+                    )
+                    .await?;
+            }
 
             for block_to_persist in blocks_to_persist.into_iter().rev() {
                 let BlockToPersist {
@@ -3362,16 +3629,6 @@ where
                 }
             });
         }
-
-        // TODO: Prune unused page groups here or elsewhere? Page groups that contain blocks whose
-        //  block number is within `block_confirmation_depth` of the highest stored block number
-        //  must not be freed, `Self::open()` needs them to prune forks and find the canonical
-        //  blocks to confirm. `Self::open()` keeps descendants of the first block it replays and
-        //  of its siblings, so once older page groups are freed, it has to start from a block on
-        //  the best chain, since the first block left may be a fork block whose parent is not an
-        //  ancestor of the best block. Freeing must also carry forward what permanent page groups
-        //  don't hold, like headers after the last page and the highest local segment indices of
-        //  shards.
 
         Ok(())
     }

@@ -17,6 +17,18 @@ impl BaseBlockPageOffset {
     /// No storage item starts at this page offset, since a storage backend has at most `u32::MAX`
     /// pages.
     pub(crate) const NONE: Self = Self(u32::MAX);
+
+    /// Base block that starts at `page_offset`
+    #[inline(always)]
+    pub(crate) const fn new(page_offset: u32) -> Self {
+        Self(page_offset)
+    }
+
+    /// Page offset of the base block, `None` for [`Self::NONE`]
+    #[inline(always)]
+    pub(crate) fn page_offset(self) -> Option<u32> {
+        (self != Self::NONE).then_some(self.0)
+    }
 }
 
 /// Header of a temporary page group: the prefix and where replay of the temporary log can start

@@ -99,20 +99,29 @@ fn assert_best_chain(database: &Database, chain: &[BlockRoot]) {
     }
 }
 
-/// Check that the best block is at `best_number`, that every block offset holds its ancestor at
-/// fork offset `0`, that block offsets from `block_confirmation_depth - 1` have no forks, that
-/// exactly the ancestors at block offsets from `block_confirmation_depth` are confirmed and that
-/// all of them can be read
+/// [`assert_consistent_from()`] with blocks from genesis
 fn assert_consistent(database: &Database, best_number: u64) {
+    assert_consistent_from(database, 0, best_number);
+}
+
+/// Check that the database has blocks from `oldest_number` to the best block at `best_number`,
+/// that every block offset holds its ancestor at fork offset `0`, that block offsets from
+/// `block_confirmation_depth - 1` have no forks, that exactly the ancestors at block offsets from
+/// `block_confirmation_depth` are confirmed and that all of them can be read
+fn assert_consistent_from(database: &Database, oldest_number: u64, best_number: u64) {
     let block_confirmation_depth = block_confirmation_depth(database);
     let mut canonical_roots = Vec::new();
     {
         let state = database.inner.state.read_blocking();
         let blocks = &state.data.blocks;
-        assert_eq!(blocks.len(), usize::try_from(best_number + 1).unwrap());
+        assert_eq!(
+            blocks.len(),
+            usize::try_from(best_number - oldest_number + 1).unwrap()
+        );
 
         let mut expected_root = state.best_tip().root;
-        for (block_offset, (number, block_forks)) in (0..).zip((0..=best_number).rev().zip(blocks))
+        for (block_offset, (number, block_forks)) in
+            (0..).zip((oldest_number..=best_number).rev().zip(blocks))
         {
             let (canonical_block, other_blocks) = block_forks.split_first().unwrap();
             if block_offset + 1 >= block_confirmation_depth {
@@ -426,7 +435,9 @@ fn written_shard_max_local_segment_indices(
     block_on(StorageBackendAdapter::open(
         0,
         |storage_item| {
-            if let ReplayedStorageItem::Temporary(arg) = storage_item
+            if let ReplayedStorageItem::Start { has_base_block: _ } = storage_item {
+                storage_items.clear();
+            } else if let ReplayedStorageItem::Temporary(arg) = storage_item
                 && let StorageItemTemporary::ShardMaxLocalSegmentIndices(storage_item) =
                     arg.storage_item
             {
@@ -508,6 +519,13 @@ impl WrittenHeaders {
             0,
             |storage_item| {
                 let num_pages = match storage_item {
+                    ReplayedStorageItem::Start { has_base_block: _ } => {
+                        permanent_segment_headers.clear();
+                        permanent_super_segment_headers.clear();
+                        temporary_segment_headers.clear();
+                        temporary_super_segment_headers.clear();
+                        return Ok(());
+                    }
                     ReplayedStorageItem::Permanent(arg) => {
                         match arg.storage_item {
                             StorageItemPermanent::ChainParameters(_chain_parameters) => {}
@@ -1862,15 +1880,19 @@ impl ReadStorageItems {
 /// Write storage items of all kinds into a new database with [`CRASH_PAGE_GROUP_SIZE`] after
 /// `fault` of the write at the given index (counted from the first write of a storage item) and
 /// with only `num_writes` writes reaching the pages, as if the process was killed. Reopen and check
-/// that the database is consistent, then write more, losing the second of these writes while later
-/// ones reach the pages, reopen and check again.
+/// that the database is consistent, then write a segment header and blocks, with the first write
+/// after the segment header lost while later ones reach the pages if `lose_write` is `true`, reopen
+/// and check again.
 ///
-/// Returns storage items read after the first reopen and the page offset and number of pages of
-/// each write before it.
-fn crash_and_reopen(
+/// Returns storage items read after the first reopen, the page offset and number of pages of each
+/// write before it and of each write after the segment header, and the database after the second
+/// reopen.
+#[expect(clippy::type_complexity, reason = "Return type")]
+fn crash_and_reopen_twice(
     fault: Option<(usize, Fault)>,
     num_writes: Option<usize>,
-) -> (ReadStorageItems, Vec<(u32, u32)>) {
+    lose_write: bool,
+) -> (ReadStorageItems, Vec<(u32, u32)>, Vec<(u32, u32)>, Database) {
     // genesis - c1 .. c5 -+- c6 - c7
     //                     \- a6 .. a12 (best block)
     //
@@ -1903,34 +1925,87 @@ fn crash_and_reopen(
     assert_consistent(&database, best_number);
     let read_after_reopen = ReadStorageItems::new(&database);
 
-    // Segment headers are written at the end of the log, the first write after them is lost, so
-    // blocks written after it are not read. The segment header may be the same as the one
-    // with the same index written before the crash, which may still be in the pages after the end
-    // of the log with storage items after it, and those storage items must not continue the log.
+    // Segment headers are written at the end of the log. The segment header may be the same as the
+    // one with the same index written before the crash, which may still be in the pages after the
+    // end of the log with storage items after it, and those storage items must not continue the
+    // log.
     let next_segment_header =
         segment_header(database.last_segment_header().map_or(0, |segment_header| {
             u64::from(segment_header.index.as_inner()) + 1
         }));
     block_on(database.persist_segment_headers(vec![next_segment_header])).unwrap();
-    storage_backend.fail_write(0, Fault::Tear { num_pages: 0 });
+    let num_writes_before = storage_backend.writes().len();
+    if lose_write {
+        storage_backend.fail_write(0, Fault::Tear { num_pages: 0 });
+    }
+    let new_best_number = best_number + 6;
     persist_chain(
         &database,
         database.best_root(),
-        best_number + 1..=best_number + 6,
+        best_number + 1..=new_best_number,
         2,
     );
+    let writes_after_segment_header = storage_backend.writes().split_off(num_writes_before);
 
     let database = reopen(database, &storage_backend);
-    assert_consistent(&database, best_number);
-    assert_eq!(
-        ReadStorageItems::new(&database),
+    let (reopened_best_number, oldest_number) = best_and_oldest_numbers(&database);
+    assert_consistent_from(&database, oldest_number, reopened_best_number);
+    assert_eq!(database.last_segment_header(), Some(next_segment_header));
+    if !lose_write {
+        assert_eq!(
+            reopened_best_number,
+            highest_persisted_number(&database, new_best_number)
+        );
+    }
+
+    (
+        read_after_reopen,
+        writes,
+        writes_after_segment_header,
+        database,
+    )
+}
+
+/// [`crash_and_reopen_twice()`] without and with the write after the segment header lost, checking
+/// what is read after losing it.
+///
+/// Returns storage items read after the first reopen, the page offset and number of pages of each
+/// write before it and whether losing the write after the segment header loses nothing.
+fn crash_and_reopen(
+    fault: Option<(usize, Fault)>,
+    num_writes: Option<usize>,
+) -> (ReadStorageItems, Vec<(u32, u32)>, bool) {
+    let (read_after_reopen, writes, writes_after_segment_header, database) =
+        crash_and_reopen_twice(fault, num_writes, false);
+    let read_without_loss = ReadStorageItems::new(&database);
+    // Replay starts at the base block recorded in the newest page group header, the oldest block
+    // read. If the header of its page group is written after the lost write, the lost write is in
+    // a page group in front of it and nothing is lost. Otherwise, the log ends in front of the
+    // lost write and blocks written after it are not read. Page groups are not reused during the
+    // sequence.
+    let base_block_root = read_without_loss.block_and_fork_tip_roots.0.last().unwrap()[0];
+    let base_page_group_index =
+        persisted_write_location(&database, &base_block_root).page_offset / CRASH_PAGE_GROUP_SIZE;
+    let is_nothing_lost =
+        writes_after_segment_header[1..]
+            .iter()
+            .any(|&(page_offset, _num_pages)| {
+                page_offset == base_page_group_index * CRASH_PAGE_GROUP_SIZE.get()
+            });
+
+    let (_read_after_reopen, _writes, _writes_after_segment_header, database) =
+        crash_and_reopen_twice(fault, num_writes, true);
+    let expected_read = if is_nothing_lost {
+        read_without_loss
+    } else {
         ReadStorageItems {
-            last_segment_header: Some(next_segment_header),
+            last_segment_header: read_without_loss.last_segment_header,
             ..read_after_reopen.clone()
         }
-    );
+    };
+    assert_eq!(ReadStorageItems::new(&database), expected_read);
 
-    (read_after_reopen, writes)
+    (read_after_reopen, writes, is_nothing_lost)
 }
 
 #[test]
@@ -1939,7 +2014,11 @@ fn crash_and_reopen(
     ignore = "Reopening many times is safe code, too slow under Miri"
 )]
 fn crash_at_any_write_leaves_consistent_database() {
-    let (_read_without_crash, writes) = crash_and_reopen(None, None);
+    // Whether losing the write after the segment header in `crash_and_reopen()` loses nothing, for
+    // every call. Both outcomes occur.
+    let mut nothing_lost_outcomes = Vec::new();
+    let (_read_without_crash, writes, is_nothing_lost) = crash_and_reopen(None, None);
+    nothing_lost_outcomes.push(is_nothing_lost);
     // The chain parameters and the page of segment headers are the only writes to the first page
     // group, which holds the permanent log
     assert_eq!(
@@ -1952,31 +2031,38 @@ fn crash_at_any_write_leaves_consistent_database() {
     // Storage items read when only the writes in front of the write at each index reached the
     // pages, as if the process was killed right after them
     let read_after_writes = (0..writes.len())
-        .map(|num_writes| crash_and_reopen(None, Some(num_writes)).0)
+        .map(|num_writes| {
+            let (read, _writes, is_nothing_lost) = crash_and_reopen(None, Some(num_writes));
+            nothing_lost_outcomes.push(is_nothing_lost);
+            read
+        })
         .collect::<Vec<_>>();
 
     for (write_index, (_page_offset, num_pages)) in writes.into_iter().enumerate() {
         // The write is lost while later ones reach the pages, so the log ends in front of it
+        let (read, _writes, is_nothing_lost) =
+            crash_and_reopen(Some((write_index, Fault::Tear { num_pages: 0 })), None);
+        nothing_lost_outcomes.push(is_nothing_lost);
         assert_eq!(
-            crash_and_reopen(Some((write_index, Fault::Tear { num_pages: 0 })), None).0,
-            read_after_writes[write_index],
+            read, read_after_writes[write_index],
             "Lost write {write_index}"
         );
         // Only the first page of the write reaches the pages and later writes are lost, so the log
         // ends in front of the storage item of the write. A write of a single page can't be torn,
         // stopping right after it is the same.
         if num_pages > 1 {
+            let (read, _writes, is_nothing_lost) = crash_and_reopen(
+                Some((write_index, Fault::Tear { num_pages: 1 })),
+                Some(write_index + 1),
+            );
+            nothing_lost_outcomes.push(is_nothing_lost);
             assert_eq!(
-                crash_and_reopen(
-                    Some((write_index, Fault::Tear { num_pages: 1 })),
-                    Some(write_index + 1),
-                )
-                .0,
-                read_after_writes[write_index],
+                read, read_after_writes[write_index],
                 "Torn write {write_index}"
             );
         }
     }
+    assert!(nothing_lost_outcomes.contains(&true) && nothing_lost_outcomes.contains(&false));
 }
 
 /// Persist a canonical chain (`c`) and a fork (`a`) that split after `c3`: for every block number
@@ -2414,6 +2500,350 @@ fn block_only_in_memory_is_retained() {
     assert_retained(&database, &chain, 2, true);
 }
 
+/// Page group size of [`database_freeing_page_groups()`]
+const FREEING_PAGE_GROUP_SIZE: NonZeroU32 = NonZeroU32::new(4).unwrap();
+/// The number of segment headers of [`database_freeing_page_groups()`], a page of them and the rest
+/// after it
+const FREEING_NUM_SEGMENT_HEADERS: u64 = 61;
+
+/// Database on a storage backend of `num_page_groups` page groups of [`FREEING_PAGE_GROUP_SIZE`]
+/// pages that retains a single segment, with [`FREEING_NUM_SEGMENT_HEADERS`] segment headers whose
+/// last archived blocks are their indices, and a super segment that includes segment 0 of the
+/// beacon chain and segment 3 of shard 1. Blocks below block offset [`RETENTION_DEPTH`] are dropped
+/// from memory, freeing temporary page groups, until the retained segment stops it at block
+/// `FREEING_NUM_SEGMENT_HEADERS - 2`.
+fn database_freeing_page_groups(num_page_groups: u32) -> (MemoryStorageBackend, Database) {
+    let storage_backend = MemoryStorageBackend::with_size(
+        num_page_groups * FREEING_PAGE_GROUP_SIZE.get(),
+        FREEING_PAGE_GROUP_SIZE,
+    );
+    let database = open_database_with_options(DatabaseOptions {
+        retained_segments: NonZeroU64::MIN,
+        ..database_options(&storage_backend)
+    })
+    .unwrap();
+    block_on(database.persist_segment_headers(segment_headers(0..FREEING_NUM_SEGMENT_HEADERS)))
+        .unwrap();
+    block_on(database.persist_super_segments(&[super_segment(
+        0,
+        &[
+            (ShardIndex::BEACON_CHAIN, 0),
+            (ShardIndex::new(1).unwrap(), 3),
+        ],
+    )]))
+    .unwrap();
+
+    (storage_backend, database)
+}
+
+/// Indices of page groups of [`database_freeing_page_groups()`] whose headers were written more
+/// than once
+fn reused_page_groups(storage_backend: &MemoryStorageBackend) -> Vec<u32> {
+    let mut page_group_indices = storage_backend
+        .writes()
+        .into_iter()
+        .filter(|&(page_offset, _num_pages)| {
+            page_offset.is_multiple_of(FREEING_PAGE_GROUP_SIZE.get())
+        })
+        .map(|(page_offset, _num_pages)| page_offset / FREEING_PAGE_GROUP_SIZE)
+        .collect::<Vec<_>>();
+    page_group_indices.sort_unstable();
+    let mut reused_page_group_indices = page_group_indices
+        .array_windows()
+        .filter(|[left, right]| left == right)
+        .map(|&[page_group_index, _]| page_group_index)
+        .collect::<Vec<_>>();
+    reused_page_group_indices.dedup();
+
+    reused_page_group_indices
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Reopening is safe code, too slow under Miri")]
+fn database_keeps_accepting_blocks_as_temporary_page_groups_are_freed() {
+    // Temporary page groups hold 22 storage items of one page, while blocks up to `c70` and what
+    // is written again take several times that
+    let (storage_backend, database) = database_freeing_page_groups(12);
+    let mut chain = vec![database.best_root()];
+    chain.extend(persist_chain(&database, chain[0], 1..=70, 0));
+    assert!(!reused_page_groups(&storage_backend).is_empty());
+    // Not replayed, since its parent is not kept
+    let block_with_unknown_parent = beacon_chain_block(68, BlockRoot::default(), 1);
+    write_block(&database, &block_with_unknown_parent);
+
+    let database = reopen(database, &storage_backend);
+    assert_eq!(database.best_root(), chain[67]);
+    assert!(
+        database
+            .header(&block_with_unknown_parent.header.root())
+            .is_none()
+    );
+    // Replay starts at the base block recorded in the newest temporary page group header, which is
+    // the block at the retention horizon at `c70`
+    let base_number = 70 - RETENTION_DEPTH;
+    assert_eq!(best_and_oldest_numbers(&database), (67, base_number));
+    assert_retained(&database, &chain, base_number - 1, false);
+    assert_retained(&database, &chain, base_number, true);
+
+    // A sibling of the base block is not replayed
+    let base_block_sibling = beacon_chain_block(
+        base_number,
+        chain[usize::try_from(base_number - 1).unwrap()],
+        1,
+    );
+    write_block(&database, &base_block_sibling);
+    let database = reopen(database, &storage_backend);
+    assert_eq!(best_and_oldest_numbers(&database), (67, base_number));
+    assert!(database.header(&base_block_sibling.header.root()).is_none());
+
+    chain.push(persist_block(&database, 68, chain[67], 0).unwrap());
+    assert_retained(&database, &chain, base_number, true);
+}
+
+/// Best block number and the number of the oldest block of `database`
+fn best_and_oldest_numbers(database: &Database) -> (u64, u64) {
+    let state = database.inner.state.read_blocking();
+    let oldest_block = state.data.blocks.back().unwrap().first().unwrap();
+
+    (
+        u64::from(state.best_tip().number),
+        u64::from(oldest_block.header().header().prefix.number),
+    )
+}
+
+/// Persist blocks up to `c50` into [`database_freeing_page_groups()`] with 24 page groups, then
+/// blocks up to `c66` after `fault` of the write at the given index (counted from the first write
+/// after `c50`) and with only `num_writes` of those writes reaching the pages, as if the process
+/// was killed. Reopen and check that the database is consistent.
+///
+/// Page groups freed before `c50` are reused before and after it, but page groups freed after `c50`
+/// are not reused before the end, since there are more free page groups in front of them than the
+/// blocks after `c50` take. Freed page groups are expected to be reused only long after writes that
+/// were in flight when they were freed have completed (see the crate documentation).
+///
+/// Returns storage items read after reopening, the storage backend with the database and the page
+/// offset and number of pages of each write after `c50`.
+fn crash_and_reopen_while_freeing(
+    fault: Option<(usize, Fault)>,
+    num_writes: Option<usize>,
+) -> (
+    ReadStorageItems,
+    MemoryStorageBackend,
+    Database,
+    Vec<(u32, u32)>,
+) {
+    let (storage_backend, database) = database_freeing_page_groups(24);
+    let chain = persist_chain(&database, database.best_root(), 1..=50, 0);
+    let num_writes_before = storage_backend.writes().len();
+    if let Some((write_index, fault)) = fault {
+        storage_backend.fail_write(write_index, fault);
+    }
+    storage_backend.limit_writes(num_writes);
+    persist_chain(&database, chain[49], 51..=66, 0);
+    let writes = storage_backend.writes().split_off(num_writes_before);
+    storage_backend.limit_writes(None);
+
+    let database = reopen(database, &storage_backend);
+    let (best_number, oldest_number) = best_and_oldest_numbers(&database);
+    assert_consistent_from(&database, oldest_number, best_number);
+    // Consensus looks up blocks down to block offset `2 * 5 + 2 - 2` with the test options
+    assert!(oldest_number + 10 <= best_number);
+
+    (
+        ReadStorageItems::new(&database),
+        storage_backend,
+        database,
+        writes,
+    )
+}
+
+/// Indices of writes of next page group entries of the temporary log among `writes` of
+/// [`crash_and_reopen_while_freeing()`]
+fn next_page_group_writes(writes: &[(u32, u32)]) -> Vec<usize> {
+    // The permanent log stays in the first page group, a block takes a single page
+    writes
+        .iter()
+        .enumerate()
+        .filter(|&(_write_index, &(page_offset, _num_pages))| {
+            page_offset % FREEING_PAGE_GROUP_SIZE == FREEING_PAGE_GROUP_SIZE.get() - 1
+        })
+        .map(|(write_index, _write)| write_index)
+        .collect()
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Reopening is safe code, too slow under Miri")]
+fn temporary_page_group_header_not_linked_to_falls_back_to_the_previous_one() {
+    // The write of the last next page group entry of the temporary log is lost, while the header of
+    // the page group it names, which records a base block, reaches the pages after it. The
+    // temporary log doesn't reach that header, so replay starts over at the base block recorded in
+    // the header of the page group it ends in, as if the process was killed before the lost write.
+    let (_read_without_crash, _storage_backend, _database, writes) =
+        crash_and_reopen_while_freeing(None, None);
+    let write_index = *next_page_group_writes(&writes).last().unwrap();
+
+    assert_eq!(
+        crash_and_reopen_while_freeing(Some((write_index, Fault::Tear { num_pages: 0 })), None).0,
+        crash_and_reopen_while_freeing(None, Some(write_index)).0
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Reopening is safe code, too slow under Miri")]
+fn header_left_from_a_tail_cut_off_after_a_crash_does_not_lose_data() {
+    // The write of the third last next page group entry of the temporary log is lost, while the
+    // writes after it reach the pages, so the tail of the log after it is cut off. After
+    // reopening, a block is persisted at the end of the log, which takes fewer page groups than
+    // the tail did, so a header of the tail with a higher sequence number than any header of the
+    // log is left and is the first candidate for where replay starts
+    let (_read_without_crash, _storage_backend, _database, writes) =
+        crash_and_reopen_while_freeing(None, None);
+    let next_page_group_writes = next_page_group_writes(&writes);
+    let write_index = next_page_group_writes[next_page_group_writes.len() - 3];
+    let (_read_after_crash, storage_backend, database, writes) =
+        crash_and_reopen_while_freeing(Some((write_index, Fault::Tear { num_pages: 0 })), None);
+    let tail_page_groups = writes[write_index..]
+        .iter()
+        .filter(|&&(page_offset, _num_pages)| {
+            page_offset.is_multiple_of(FREEING_PAGE_GROUP_SIZE.get())
+        })
+        .map(|&(page_offset, _num_pages)| page_offset / FREEING_PAGE_GROUP_SIZE)
+        .collect::<Vec<_>>();
+    let (best_number, _oldest_number) = best_and_oldest_numbers(&database);
+    let num_writes_before = storage_backend.writes().len();
+    let mut chain = vec![database.best_root()];
+    chain.extend(persist_chain(
+        &database,
+        chain[0],
+        best_number + 1..=best_number + 4,
+        1,
+    ));
+    let rewritten_page_groups = storage_backend.writes()[num_writes_before..]
+        .iter()
+        .filter(|&&(page_offset, _num_pages)| {
+            page_offset.is_multiple_of(FREEING_PAGE_GROUP_SIZE.get())
+        })
+        .map(|&(page_offset, _num_pages)| page_offset / FREEING_PAGE_GROUP_SIZE)
+        .collect::<Vec<_>>();
+    assert!(
+        tail_page_groups
+            .iter()
+            .any(|page_group_index| !rewritten_page_groups.contains(page_group_index))
+    );
+
+    let database = reopen(database, &storage_backend);
+    let (reopened_best_number, oldest_number) = best_and_oldest_numbers(&database);
+    assert_eq!(reopened_best_number, best_number + 1);
+    assert_eq!(database.best_root(), chain[1]);
+    assert_consistent_from(&database, oldest_number, reopened_best_number);
+    // Nothing above the retention horizon at the best block before reopening is lost
+    assert!(oldest_number <= best_number + 4 - RETENTION_DEPTH);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Reopening is safe code, too slow under Miri")]
+fn data_still_needed_from_freed_page_groups_is_replayed() {
+    // The commit of the page of segment headers, the segment headers after it, the super segment
+    // header and shard max local segment indices are written into the first temporary page groups,
+    // which are freed and reused while blocks are persisted. After reopening, more segment headers
+    // after the page and more blocks are persisted, without committing anything, so that page
+    // groups written after reopening are freed too.
+    let assert_data = |database: &Database, num_segment_headers: u64| {
+        assert_eq!(
+            num_segment_headers_in_pages(database),
+            NUM_SEGMENT_HEADERS_PER_PAGE
+        );
+        for local_segment_index in 0..num_segment_headers {
+            assert_eq!(
+                database.get_segment_header(LocalSegmentIndex::from(local_segment_index)),
+                Some(segment_header(local_segment_index))
+            );
+        }
+        assert_eq!(
+            database.last_super_segment_header(),
+            Some(super_segment_header(0))
+        );
+        assert_eq!(
+            database.shard_max_local_segment_index(ShardIndex::BEACON_CHAIN),
+            Some(LocalSegmentIndex::ZERO)
+        );
+        assert_eq!(
+            database.shard_max_local_segment_index(ShardIndex::new(1).unwrap()),
+            Some(LocalSegmentIndex::from(3))
+        );
+    };
+    let (storage_backend, database) = database_freeing_page_groups(12);
+    persist_chain(&database, database.best_root(), 1..=70, 0);
+    let reused_page_groups = reused_page_groups(&storage_backend);
+    assert!(reused_page_groups.contains(&1) && reused_page_groups.contains(&2));
+
+    let database = reopen(database, &storage_backend);
+    assert_data(&database, FREEING_NUM_SEGMENT_HEADERS);
+
+    let num_segment_headers = 2 * NUM_SEGMENT_HEADERS_PER_PAGE - 1;
+    block_on(database.persist_segment_headers(segment_headers(
+        FREEING_NUM_SEGMENT_HEADERS..num_segment_headers,
+    )))
+    .unwrap();
+    persist_chain(
+        &database,
+        database.best_root(),
+        68..=num_segment_headers + 8,
+        0,
+    );
+    let database = reopen(database, &storage_backend);
+    assert_data(&database, num_segment_headers);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Reopening is safe code, too slow under Miri")]
+fn headers_after_the_last_page_survive_freeing_while_the_commit_of_a_page_is_pending() {
+    // Segment headers after the last page are written to a temporary page group, which block `c26`
+    // moves the base block past. Right before that, the future that writes a page of them is
+    // dropped after the write of the page was submitted, but before its commit was written. The
+    // commit is written with `c26` and starts the next temporary page group (the fork block `a20`
+    // makes it not fit into the active one), but only the header of that page group reaches the
+    // pages.
+    let page_end = NUM_SEGMENT_HEADERS_PER_PAGE;
+    let storage_backend = MemoryStorageBackend::with_size(
+        24 * FREEING_PAGE_GROUP_SIZE.get(),
+        FREEING_PAGE_GROUP_SIZE,
+    );
+    let database = open_database_with_options(DatabaseOptions {
+        retained_segments: NonZeroU64::MIN,
+        ..buffered_database_options(&storage_backend, 1)
+    })
+    .unwrap();
+    block_on(database.persist_segment_headers(segment_headers(0..page_end - 1))).unwrap();
+    let mut chain = vec![database.best_root()];
+    chain.extend(persist_chain(&database, chain[0], 1..=20, 0));
+    persist_block(&database, 20, chain[19], 1).unwrap();
+    chain.extend(persist_chain(&database, chain[20], 21..=25, 0));
+    storage_backend.hold_writes();
+    assert!(
+        database
+            .persist_segment_headers(segment_headers(page_end - 1..page_end))
+            .now_or_never()
+            .is_none()
+    );
+    storage_backend.release_writes();
+
+    let num_writes_before = storage_backend.writes().len();
+    storage_backend.fail_write(1, Fault::Tear { num_pages: 1 });
+    storage_backend.limit_writes(Some(2));
+    persist_block(&database, 26, chain[25], 0).unwrap();
+    // The next page group entry, then the header of the next page group with the commit
+    let (page_offset, num_pages) = storage_backend.writes()[num_writes_before + 1];
+    assert!(page_offset.is_multiple_of(FREEING_PAGE_GROUP_SIZE.get()) && num_pages == 2);
+    storage_backend.limit_writes(None);
+
+    let database = reopen(database, &storage_backend);
+    assert_eq!(
+        database.last_segment_header(),
+        Some(segment_header(page_end - 2))
+    );
+}
+
 #[test]
 #[cfg_attr(miri, ignore = "Fork logic is safe code, too slow under Miri")]
 fn reopen_prunes_forks_at_fork_pruning_block_offset() {
@@ -2806,7 +3236,9 @@ fn read_chain_parameters(
     block_on(StorageBackendAdapter::open(
         0,
         |storage_item| {
-            if let ReplayedStorageItem::Permanent(arg) = storage_item
+            if let ReplayedStorageItem::Start { has_base_block: _ } = storage_item {
+                all_chain_parameters.clear();
+            } else if let ReplayedStorageItem::Permanent(arg) = storage_item
                 && let StorageItemPermanent::ChainParameters(chain_parameters) = arg.storage_item
             {
                 all_chain_parameters.push((arg.page_offset, chain_parameters));
@@ -3163,14 +3595,18 @@ fn storage_items_of_all_kinds_survive_reopen_across_page_groups() {
     //
     // page group 0: H (permanent), P, segment headers 0..=46, segment headers 47..=93, N
     // page group 1: H, commit of P, segment header 0, shard max local segment indices, N
-    // page group 2: H, super segment header 0, genesis, c1, N
-    // page group 3: H, c2, commits of both pages of segment headers, N
-    // page group 4: H, segment header 94, N (`c3` doesn't fit), -, -
+    // page group 2: H, super segment header 0, genesis, shard max local segment indices, N
+    // page group 3: H, segment header 0, c1, c2, N
+    // page group 4: H, commits of both pages of segment headers, segment header 94, N
     // page group 5: H, c3 (3 pages, the largest storage item), N
     // page group 6: H (permanent), segment headers 94..=140, -, -, -
     // page group 7: H, commit of the page, segment header 141, shard max local segment indices, N
     // page group 8: H, super segment headers 0..=1, segment headers 141..=142 (written after
     //               reopening), -, -
+    //
+    // Once genesis is persisted, it is the base block, so segment header 0 and shard max local
+    // segment indices in page group 1 are written again in page groups 2 and 3, and page group 1 is
+    // freed with the header of page group 4.
     let page_group_size = NonZeroU32::new(5).unwrap();
     let storage_backend =
         MemoryStorageBackend::with_size(9 * page_group_size.get(), page_group_size);
@@ -3221,7 +3657,7 @@ fn storage_items_of_all_kinds_survive_reopen_across_page_groups() {
         .collect::<Vec<_>>();
     assert_eq!(
         write_locations,
-        [(12, 1), (13, 1), (16, 1), (26, 3)].map(|(page_offset, num_pages)| WriteLocation {
+        [(12, 1), (17, 1), (18, 1), (26, 3)].map(|(page_offset, num_pages)| WriteLocation {
             page_offset,
             num_pages,
         })
@@ -3920,6 +4356,52 @@ fn first_block_on_reopened_database_with_only_genesis_block_replaces_it() {
         assert_eq!(*block.header.root(), *block_root);
     }
     persist_block(&database, 104, best_root, 0).unwrap();
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Reopening is safe code, too slow under Miri")]
+fn first_block_on_reopened_database_with_only_genesis_block_as_base_block_replaces_it() {
+    // genesis (persisted, the base block) - c1 (its write is lost) .. c4, then c100 (with an
+    // unknown parent, replaces genesis) - c101 .. c104 (best block, `c100` and `c101` are
+    // persisted)
+    //
+    // `c1` is the first storage item of a temporary page group, whose header records genesis as
+    // the base block and reaches the pages while `c1` doesn't, so replay starts at genesis as the
+    // base block
+    let page_group_size = NonZeroU32::new(8).unwrap();
+    let storage_backend =
+        MemoryStorageBackend::with_size(4 * page_group_size.get(), page_group_size);
+    let database = open_database(&storage_backend);
+    let genesis_root = database.best_root();
+    let chain = persist_chain(&database, genesis_root, 1..=3, 0);
+    // Genesis is written with `c3`, segment headers fill the rest of its page group
+    for local_segment_index in 0..4 {
+        block_on(database.persist_segment_headers(vec![segment_header(local_segment_index)]))
+            .unwrap();
+    }
+    let num_writes_before = storage_backend.writes().len();
+    storage_backend.fail_write(1, Fault::Tear { num_pages: 1 });
+    persist_block(&database, 4, chain[2], 0).unwrap();
+    // The next page group entry, then the header of the next page group with `c1`
+    assert_eq!(
+        storage_backend.writes()[num_writes_before..],
+        [(15, 1), (16, 2)]
+    );
+    let database = reopen(database, &storage_backend);
+    assert_eq!(database.best_root(), genesis_root);
+
+    let mut chain = vec![persist_block(&database, 100, BlockRoot::default(), 0).unwrap()];
+    chain.extend(persist_chain(&database, chain[0], 101..=104, 0));
+
+    let database = reopen(database, &storage_backend);
+    let best_root = chain[1];
+    assert_eq!(database.best_root(), best_root);
+    assert!(database.header(&genesis_root).is_none());
+    for block_root in &chain[..=1] {
+        let block = block_on(database.block(block_root)).unwrap();
+        assert_eq!(*block.header.root(), *block_root);
+    }
+    persist_block(&database, 102, best_root, 0).unwrap();
 }
 
 #[test]
