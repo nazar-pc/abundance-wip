@@ -312,3 +312,8 @@ redundant_type_annotations = "allow"
 tests_outside_test_module = "allow"
 # TODO: https://github.com/rust-lang/rust-clippy/issues/5368#issuecomment-4665479346
 verbose_file_reads = "allow"
+
+[patch.crates-io]
+# TODO: Remove once MIR inlining support is released
+cargo-gpu-install = { git = "https://github.com/nazar-pc/rust-gpu", branch = "claude/mir-inlining" }
+spirv-std-nightly = { git = "https://github.com/nazar-pc/rust-gpu", branch = "claude/mir-inlining" }
