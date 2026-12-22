@@ -1042,7 +1042,7 @@ depends on it.
 It is removed, and the salt is taken from a value the verifier recomputes anyway:
 
 - `FarmCommitmentsHashingKeys::derive(genesis_root)`: the chain step key, the shard membership commitments tree key and
-  the farm commitments root key, the same for all farms of a chain;
+  the farm commitments root key, the same for all farms of a chain (made fixed keys in the follow-up below);
 - `SealKeyHashingKeys::derive(genesis_root, shard_membership_commitments_root)`: the WOTS+C public seed and the seal key
   commitments tree key, different for every farm;
 - `SectorId = keyed_hash(fixed_key, sector_index || history_size || farm_commitments_root)`;
@@ -1078,6 +1078,16 @@ Other consequences:
 - A solution checked in the wrong rotation now usually fails at the seal: the shard membership commitments root of
   another rotation gives other seal key hashing keys.
 - `Solution` shrinks to 1832 bytes and every header by 32 bytes.
+
+Follow-up: with the identity hash gone, `FarmCommitmentsHashingKeys` depended on the genesis root alone. The seal key
+hashing keys already bind the farm commitments root to the chain, so nothing can be plotted before launch either way.
+The genesis root in the other keys would only stop a collision search in the shard membership commitments tree from
+starting before launch, which is short compared to the life of the chain, and keep values of a seed reused across
+chains unrelated, which is out of scope. So the chain step key, the shard membership commitments tree key and the farm
+commitments root key are fixed, and `FarmCommitmentsHashingKeys` is removed: no keys struct to thread through the
+farmer and the node, and the slot worker doesn't need the genesis root to identify farms. Value 0 of a chain is the
+chain index keyed with the seed, the tree uses a hasher with a fixed key and truncated nodes, and the farm commitments
+root is `FarmCommitmentsRoot::derive()`.
 
 ## Units and the replot schedule
 
