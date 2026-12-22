@@ -23,6 +23,10 @@ After that, the identity hash was removed from the protocol (see
 [Removal of the identity hash](#removal-of-the-identity-hash)). Sections written before describe keys derived from the
 identity hash and `Solution::identity_hash`; that section says what replaced them.
 
+Later still, the grace and the period entropy were removed from the replot schedule (see
+[Removal of the grace and the period entropy](#removal-of-the-grace-and-the-period-entropy)). Sections written before
+describe both; that section says what replaced them.
+
 Where numbers come from:
 
 - "measured": measured on the machine described in [Benchmarks](#benchmarks);
@@ -1088,6 +1092,41 @@ commitments root key are fixed, and `FarmCommitmentsHashingKeys` is removed: no 
 farmer and the node, and the slot worker doesn't need the genesis root to identify farms. Value 0 of a chain is the
 chain index keyed with the seed, the tree uses a hasher with a fixed key and truncated nodes, and the farm commitments
 root is `FarmCommitmentsRoot::derive()`.
+
+### Removal of the grace and the period entropy
+
+The maintainer questioned both while reviewing the book page on the replot schedule.
+
+- **Grace.** It was the only thing that let a farm hold two valid sectors per index, so it was what made the space
+  behind one shard draw up to about twice 64 TiB. It needed a consensus constant, a validated type with hand-written
+  codecs, and a super segment lookup in verification for the block the grace starts from. Without it, a sector stops
+  farming from the first block that sees its next replot point reached until it is replotted: the farmer's random
+  delay, getting the pieces and plotting. That happens once per lifetime, while history grows about 4 times, so it
+  only matters in the earliest history. Points are uniform for every farm, so all farms lose the same share at the
+  same time. The farming code audited every sector without checking validity, so a sector past its grace could already
+  win and produce a block that fails verification; that case had to be handled either way.
+- **Period entropy.** The simulations attributed the fix of v1's synchronized bursts to the independent draw per
+  (index, period), which a keyed hash of the sector index and the period index gives without entropy. With all future
+  points known, a sparse farm can choose indices by their points in later periods, but within a period it could
+  already pick indices whose point has passed, and hop to hold only older history at the honest replot cost, while no
+  choice lowers the long-run rate of one replot per index per period. What entropy prevented was a joining farm picking
+  indices with a late next point, for one long first lifetime, a saving of at most one replot per sector, once. With
+  only 32 periods ever, each 4 times longer than the last, it made little unpredictable anyway.
+
+Removing both makes validity a function of the farm commitments root, the sector index, the sector's history size and
+the current history size: the sector's history size must be `ReplotPositionKey::latest_replot_point()`, with history
+size 1 standing in for the latest point until history reaches the index's first point above 1. Consequences:
+
+- `ReplotSchedule`, `ReplotPeriodEntropy` and `ReplotPeriodIndex::entropy_segment_index()` are gone, along with the
+  `replot_schedule` field of the consensus constants and of `FarmerProtocolInfo`, the verifier's super segment lookups
+  for entropies and for the grace start, and the farmer's entropy fetching. The position is
+  `keyed_hash(position_key, sector_index || period_index)`.
+- A farm has at most one valid sector per sector index, so at most 64 TiB behind one shard draw.
+- `SlotInfo` carries the history size of the block at the slot, computed by the slot worker like verification does, and
+  the farming loop drops audit results of sectors that aren't valid at it. It isn't one of the slot worker's solution
+  parameters: history can grow with any block, so comparing it would drop slots whose parent changed before the claim
+  even when their sectors stay valid. A sector that stops being valid in between is rare and gives a block that fails
+  verification, which is accepted.
 
 ## Units and the replot schedule
 
