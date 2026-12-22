@@ -19,6 +19,10 @@ step (see [Implementation plan](#implementation-plan)). The per-history-size des
 explains history: in [Current design](#current-design), its flaws and the
 [Alternatives considered](#alternatives-considered).
 
+After that, the identity hash was removed from the protocol (see
+[Removal of the identity hash](#removal-of-the-identity-hash)). Sections written before describe keys derived from the
+identity hash and `Solution::identity_hash`; that section says what replaced them.
+
 Where numbers come from:
 
 - "measured": measured on the machine described in [Benchmarks](#benchmarks);
@@ -1027,6 +1031,54 @@ WOTS+C seal. With the byte in the hash, opening one root under two types needs a
   the farmer uses for the entropies of the periods of its sectors and for the blocks where their graces start. The
   `replot_schedule` of `ConsensusConstants` reaches the farmer in `FarmerProtocolInfo`.
 
+### Removal of the identity hash
+
+Once seals were bound to solutions through the farm commitments root, nothing checked the identity hash against any
+secret, and anyone could copy it. Its only remaining security role was a public salt: keys derived from it made the hash
+functions of different farms distinct, which stops one search from targeting many farms at once. It cost 32 bytes in
+every solution, and the identity hash was also the key of `SectorId`, next to the farm commitments root that already
+depends on it.
+
+It is removed, and the salt is taken from a value the verifier recomputes anyway:
+
+- `FarmCommitmentsHashingKeys::derive(genesis_root)`: the chain step key, the shard membership commitments tree key and
+  the farm commitments root key, the same for all farms of a chain;
+- `SealKeyHashingKeys::derive(genesis_root, shard_membership_commitments_root)`: the WOTS+C public seed and the seal key
+  commitments tree key, different for every farm;
+- `SectorId = keyed_hash(fixed_key, sector_index || history_size || farm_commitments_root)`;
+- verification order: shard membership commitments root from the revealed value and its proof, then the seal key
+  hashing keys, then the seal key commitments root from the seal, then the farm commitments root.
+
+Options compared (classical cost, 2^20 farms, from two independent analyses that agreed):
+
+| Attack                                                    | Keep (32 or 16 bytes) | Genesis-only keys | Chosen  |
+|-----------------------------------------------------------|-----------------------|-------------------|---------|
+| Seal forgery through the seal key tree or key compression | ~2^128                | ~2^108            | ~2^128  |
+| Seal forgery through a WOTS+C chain preimage              | ~2^128                | ~2^124            | ~2^128  |
+| Predicting the next shard of one random farm              | 2^128                 | ~2^108            | ~2^108  |
+| A farm choosing between shards through its own collisions | ~2^65                 | ~2^65             | ~2^65   |
+
+With genesis-only keys, an attacker builds its own key path under the shared public seed and varies one sibling until it
+hits the seal key commitments root of any farm, so it can seal that farm's solutions for good. That rules them out. With
+the chosen keys, the only loss is privacy: all farms reveal values at the same chain and step in a rotation, so one
+preimage search targets them all, and a hit reveals the next shard of one farm the search didn't choose, for one
+rotation, at about 2^108 work, to be finished within the hour before the farm reveals it. The shard side can't get
+per-farm keys without a value sent in every solution, because its root is the first per-farm value in the verification
+order. Accepted by the maintainer.
+
+Other consequences:
+
+- The farm is identified by its shard membership commitments root where something needs to identify it:
+  `BlockSealInfo` and `BlockSealNotification` carry it, and the node's slot worker recomputes it from the solution with
+  the genesis-only keys (up to 1024 chain steps and 8 tree nodes). `FarmerShardMembershipInfo` drops the identity hash.
+- The farmer builds shard membership commitments first, then seal keys with keys derived from their root, then the farm
+  commitments root. The farm info file drops the identity hash, and checks that the identity matches the farm with the
+  shard membership commitments seed instead.
+- Plotting progress handlers of plotters identify the farm by its farm commitments root.
+- A solution checked in the wrong rotation now usually fails at the seal: the shard membership commitments root of
+  another rotation gives other seal key hashing keys.
+- `Solution` shrinks to 1832 bytes and every header by 32 bytes.
+
 ## Units and the replot schedule
 
 A unit is what is assigned to one leaf shard per rotation. In the new design it is one identity: one
@@ -1837,10 +1889,13 @@ With `choice_count` choices among `leaf_shard_count` leaf shards, the chance of 
 decision is 16-byte nodes and values everywhere (shard membership commitments, chain steps and both trees), with a
 32-byte `farm_commitments_root`.
 
-Hash keys are derived per identity hash, so a collision set can't be reused across identities. It can be reused across
-farm commitments roots that share the identity hash, which a farmer can create in any number by varying the other
-subtree, and, since farm commitments no longer depend on the history size, for all sectors of a unit; a collision at
-about 2^65 or more stays impractical either way.
+A collision set can be reused by every farm of a chain. That was already true when hash keys were derived per identity
+hash: nothing checked the identity hash, so anyone could adopt the identity hash a published collision set was made for
+and use it with their own seal keys, getting an independent farm commitments root with the same choice of shards (found
+by the review of the identity hash removal; the earlier version of this paragraph claimed the opposite). Since the
+removal of the identity hash, the keys of the shard membership commitments tree are the same for all farms of a chain
+anyway (see [Removal of the identity hash](#removal-of-the-identity-hash)). A collision at about 2^65 or more stays
+impractical either way.
 
 Grinding `farm_commitments_root` at plot time against unknown future entropy is useless. Against known entropy (known
 about 30 minutes before it applies, used for about an hour), a farmer that can plot fast enough can target a shard for
