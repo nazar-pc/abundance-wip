@@ -1,6 +1,8 @@
 #[cfg(all(test, not(miri)))]
 mod tests;
+mod timings;
 
+use crate::host::timings::{GpuTimer, Timings, timed};
 use crate::shader::constants::{
     MAX_BUCKET_SIZE, NUM_BUCKETS, NUM_CHUNKS, NUM_MATCH_BUCKETS, NUM_S_BUCKETS,
     REDUCED_MATCHES_COUNT, TABLE_1_SIZE,
@@ -171,7 +173,7 @@ impl Device {
                     let (device, queue) = adapter
                         .request_device(&DeviceDescriptor {
                             label: None,
-                            required_features,
+                            required_features: required_features | timings::FEATURES,
                             required_limits: required_limits.clone(),
                             ..DeviceDescriptor::default()
                         })
@@ -269,6 +271,13 @@ pub struct GpuRecordsEncoder {
     adapter_info: AdapterInfo,
     erasure_coding: ErasureCoding,
     global_mutex: Arc<AsyncMutex<()>>,
+    timings: Arc<Mutex<Timings>>,
+}
+
+impl Drop for GpuRecordsEncoder {
+    fn drop(&mut self) {
+        self.timings.lock().print();
+    }
 }
 
 impl fmt::Debug for GpuRecordsEncoder {
@@ -314,16 +323,21 @@ impl RecordsEncoder for GpuRecordsEncoder {
 
                     // TODO: Do erasure coding on the GPU
                     // Erasure code source record chunks
-                    self.erasure_coding
-                        .extend(record, parity_record_chunks)
-                        .expect("Statically guaranteed valid inputs; qed");
+                    let ((), duration) = timed(|| {
+                        self.erasure_coding
+                            .extend(record, parity_record_chunks)
+                            .expect("Statically guaranteed valid inputs; qed");
+                    });
+                    self.timings.lock().erasure_coding += duration;
 
                     if abort_early.load(Ordering::Relaxed) {
                         return None;
                     }
                     let seed =
                         sector_id.derive_evaluation_seed(PieceOffset::from(piece_offset as u16));
-                    let proof_hashes = match encoder_instance.create_proofs(&seed) {
+                    let (result, duration) = timed(|| encoder_instance.create_proofs(&seed));
+                    self.timings.lock().create_proofs += duration;
+                    let proof_hashes = match result {
                         Ok(proof_hashes) => proof_hashes,
                         Err(error) => {
                             return Some(error);
@@ -331,13 +345,16 @@ impl RecordsEncoder for GpuRecordsEncoder {
                     };
                     let proof_hashes = proof_hashes.proof_hashes;
 
-                    encode_record(
-                        record,
-                        parity_record_chunks,
-                        &proof_hashes.found_proofs,
-                        &proof_hashes.hashes,
-                        record_chunks_used,
-                    );
+                    let ((), duration) = timed(|| {
+                        encode_record(
+                            record,
+                            parity_record_chunks,
+                            &proof_hashes.found_proofs,
+                            &proof_hashes.hashes,
+                            record_chunks_used,
+                        );
+                    });
+                    self.timings.lock().encode_record += duration;
 
                     None
                 })
@@ -424,6 +441,7 @@ impl GpuRecordsEncoder {
             .thread_name(move |thread_index| format!("pos-gpu-{id}.{thread_index}"))
             .num_threads(devices.len())
             .build()?;
+        let timings = Arc::new(Mutex::new(Timings::default()));
 
         Ok(Self {
             id,
@@ -431,7 +449,7 @@ impl GpuRecordsEncoder {
                 .into_iter()
                 .map(|(device, queue, module)| {
                     Mutex::new((
-                        GpuRecordsEncoderInstance::new(device, queue, module),
+                        GpuRecordsEncoderInstance::new(device, queue, module, Arc::clone(&timings)),
                         Record::new_boxed(),
                     ))
                 })
@@ -440,6 +458,7 @@ impl GpuRecordsEncoder {
             adapter_info,
             erasure_coding,
             global_mutex,
+            timings,
         })
     }
 }
@@ -447,6 +466,8 @@ impl GpuRecordsEncoder {
 struct GpuRecordsEncoderInstance {
     device: wgpu::Device,
     queue: Queue,
+    gpu_timer: GpuTimer,
+    timings: Arc<Mutex<Timings>>,
     mapping_error: Arc<Mutex<Option<BufferAsyncError>>>,
     tainted: bool,
     initial_state_host: Buffer,
@@ -481,7 +502,13 @@ struct GpuRecordsEncoderInstance {
 }
 
 impl GpuRecordsEncoderInstance {
-    fn new(device: wgpu::Device, queue: Queue, module: ShaderModule) -> Self {
+    fn new(
+        device: wgpu::Device,
+        queue: Queue,
+        module: ShaderModule,
+        timings: Arc<Mutex<Timings>>,
+    ) -> Self {
+        let gpu_timer = GpuTimer::new(&device, &queue);
         let initial_state_host = device.create_buffer(&BufferDescriptor {
             label: Some("initial_state_host"),
             size: size_of::<ChaCha8Block>() as BufferAddress,
@@ -740,6 +767,8 @@ impl GpuRecordsEncoderInstance {
         Self {
             device,
             queue,
+            gpu_timer,
+            timings,
             mapping_error: Arc::new(Mutex::new(None)),
             tainted: false,
             initial_state_host,
@@ -811,6 +840,8 @@ impl GpuRecordsEncoderInstance {
                 timestamp_writes: None,
             });
 
+            self.gpu_timer.write(&mut cpass);
+
             cpass.set_bind_group(0, &self.bind_group_compute_f1, &[]);
             cpass.set_pipeline(&self.compute_pipeline_compute_f1);
             cpass.dispatch_workgroups(
@@ -819,54 +850,67 @@ impl GpuRecordsEncoderInstance {
                 1,
                 1,
             );
+            self.gpu_timer.write(&mut cpass);
 
             cpass.set_bind_group(0, &self.bind_group_sort_buckets, &[]);
             cpass.set_pipeline(&self.compute_pipeline_sort_buckets);
             cpass.dispatch_workgroups(NUM_BUCKETS as u32, 1, 1);
+            self.gpu_timer.write(&mut cpass);
 
             cpass.set_bind_group(0, &self.bind_group_find_matches_and_compute_f2, &[]);
             cpass.set_pipeline(&self.compute_pipeline_find_matches_and_compute_f2);
             cpass.dispatch_workgroups(NUM_MATCH_BUCKETS as u32, 1, 1);
+            self.gpu_timer.write(&mut cpass);
 
             cpass.set_bind_group(0, &self.bind_group_sort_buckets, &[]);
             cpass.set_pipeline(&self.compute_pipeline_sort_buckets);
             cpass.dispatch_workgroups(NUM_BUCKETS as u32, 1, 1);
+            self.gpu_timer.write(&mut cpass);
 
             cpass.set_bind_group(0, &self.bind_group_find_matches_and_compute_f3, &[]);
             cpass.set_pipeline(&self.compute_pipeline_find_matches_and_compute_f3);
             cpass.dispatch_workgroups(NUM_MATCH_BUCKETS as u32, 1, 1);
+            self.gpu_timer.write(&mut cpass);
 
             cpass.set_bind_group(0, &self.bind_group_sort_buckets, &[]);
             cpass.set_pipeline(&self.compute_pipeline_sort_buckets);
             cpass.dispatch_workgroups(NUM_BUCKETS as u32, 1, 1);
+            self.gpu_timer.write(&mut cpass);
 
             cpass.set_bind_group(0, &self.bind_group_find_matches_and_compute_f4, &[]);
             cpass.set_pipeline(&self.compute_pipeline_find_matches_and_compute_f4);
             cpass.dispatch_workgroups(NUM_MATCH_BUCKETS as u32, 1, 1);
+            self.gpu_timer.write(&mut cpass);
 
             cpass.set_bind_group(0, &self.bind_group_sort_buckets, &[]);
             cpass.set_pipeline(&self.compute_pipeline_sort_buckets);
             cpass.dispatch_workgroups(NUM_BUCKETS as u32, 1, 1);
+            self.gpu_timer.write(&mut cpass);
 
             cpass.set_bind_group(0, &self.bind_group_find_matches_and_compute_f5, &[]);
             cpass.set_pipeline(&self.compute_pipeline_find_matches_and_compute_f5);
             cpass.dispatch_workgroups(NUM_MATCH_BUCKETS as u32, 1, 1);
+            self.gpu_timer.write(&mut cpass);
 
             cpass.set_bind_group(0, &self.bind_group_sort_buckets, &[]);
             cpass.set_pipeline(&self.compute_pipeline_sort_buckets);
             cpass.dispatch_workgroups(NUM_BUCKETS as u32, 1, 1);
+            self.gpu_timer.write(&mut cpass);
 
             cpass.set_bind_group(0, &self.bind_group_find_matches_and_compute_f6, &[]);
             cpass.set_pipeline(&self.compute_pipeline_find_matches_and_compute_f6);
             cpass.dispatch_workgroups(NUM_MATCH_BUCKETS as u32, 1, 1);
+            self.gpu_timer.write(&mut cpass);
 
             cpass.set_bind_group(0, &self.bind_group_sort_buckets, &[]);
             cpass.set_pipeline(&self.compute_pipeline_sort_buckets);
             cpass.dispatch_workgroups(NUM_BUCKETS as u32, 1, 1);
+            self.gpu_timer.write(&mut cpass);
 
             cpass.set_bind_group(0, &self.bind_group_find_matches_and_compute_f7, &[]);
             cpass.set_pipeline(&self.compute_pipeline_find_matches_and_compute_f7);
             cpass.dispatch_workgroups(NUM_MATCH_BUCKETS as u32, 1, 1);
+            self.gpu_timer.write(&mut cpass);
 
             cpass.set_bind_group(0, &self.bind_group_mark_found_proofs, &[]);
             cpass.set_pipeline(&self.compute_pipeline_mark_found_proofs);
@@ -877,6 +921,7 @@ impl GpuRecordsEncoderInstance {
                 1,
                 1,
             );
+            self.gpu_timer.write(&mut cpass);
 
             cpass.set_bind_group(0, &self.bind_group_select_proof_targets, &[]);
             cpass.set_pipeline(&self.compute_pipeline_select_proof_targets);
@@ -885,14 +930,17 @@ impl GpuRecordsEncoderInstance {
                 1,
                 1,
             );
+            self.gpu_timer.write(&mut cpass);
 
             cpass.set_bind_group(0, &self.bind_group_find_proofs, &[]);
             cpass.set_pipeline(&self.compute_pipeline_find_proofs);
             cpass.dispatch_workgroups(NUM_CHUNKS as u32 / find_proofs::WORKGROUP_SIZE, 1, 1);
+            self.gpu_timer.write(&mut cpass);
 
             cpass.set_bind_group(0, &self.bind_group_hash_proofs, &[]);
             cpass.set_pipeline(&self.compute_pipeline_hash_proofs);
             cpass.dispatch_workgroups(NUM_CHUNKS as u32 / hash_proofs::WORKGROUP_SIZE, 1, 1);
+            self.gpu_timer.write(&mut cpass);
         }
 
         encoder.copy_buffer_to_buffer(
@@ -908,6 +956,11 @@ impl GpuRecordsEncoderInstance {
             &self.proof_hashes_host,
             offset_of!(ProofHashes, hashes) as BufferAddress,
             self.proof_hashes_gpu.size(),
+        );
+        self.gpu_timer.finish(
+            &mut encoder,
+            &self.found_proofs_gpu,
+            &self.proof_hashes_host,
         );
 
         // Map initial state for writes for the next iteration
@@ -940,6 +993,8 @@ impl GpuRecordsEncoderInstance {
         if let Some(error) = self.mapping_error.lock().take() {
             return Err(RecordEncodingError::BufferMapping(error));
         }
+
+        self.gpu_timer.collect(&self.timings);
 
         let proof_hashes = {
             let proof_hashes_host_ptr = self
