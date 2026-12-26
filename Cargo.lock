@@ -223,6 +223,7 @@ dependencies = [
  "ab-riscv-interpreter",
  "ab-riscv-macros",
  "ab-riscv-primitives",
+ "cast-as",
  "ouroboros",
  "replace_with",
  "thiserror 2.0.24",
@@ -252,6 +253,7 @@ dependencies = [
  "ab-core-primitives",
  "ab-io-type",
  "blake3",
+ "cast-as",
  "derive_destructure2",
  "derive_more",
  "no-panic",
@@ -316,6 +318,7 @@ dependencies = [
  "ab-riscv-primitives",
  "anyhow",
  "cargo_metadata 0.23.1",
+ "cast-as",
  "dirs",
  "object",
  "tracing",
@@ -929,6 +932,7 @@ dependencies = [
  "ab-system-contract-code",
  "ab-system-contract-state",
  "blake3",
+ "cast-as",
  "no-panic-const",
  "schnorrkel",
  "thiserror 2.0.24",
@@ -942,6 +946,7 @@ dependencies = [
  "ab-contracts-macros",
  "ab-core-primitives",
  "ab-io-type",
+ "cast-as",
 ]
 
 [[package]]
