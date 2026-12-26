@@ -455,6 +455,7 @@ dependencies = [
  "ab-system-contract-simple-wallet-base",
  "ab-system-contract-state",
  "arrayvec",
+ "cast-as",
  "halfbrown",
  "thiserror 2.0.24",
  "tracing",
@@ -777,6 +778,7 @@ dependencies = [
  "ab-riscv-macros",
  "ab-riscv-primitives",
  "anyhow",
+ "cast-as",
  "chacha20",
  "clap",
  "colored",
@@ -795,6 +797,7 @@ dependencies = [
  "ab-io-type",
  "ab-riscv-interpreter",
  "ab-riscv-primitives",
+ "cast-as",
  "criterion",
  "derive_more",
  "ed25519-dalek",
@@ -808,6 +811,7 @@ dependencies = [
  "ab-riscv-macros",
  "ab-riscv-primitives",
  "anyhow",
+ "cast-as",
  "object",
 ]
 
@@ -818,6 +822,7 @@ dependencies = [
  "ab-riscv-macros",
  "ab-riscv-primitives",
  "anyhow",
+ "cast-as",
  "const-fn-specialization",
  "cpufeatures 0.3.2",
  "no-panic-const",
@@ -944,6 +949,7 @@ name = "ab-transaction-pool"
 version = "0.0.1"
 dependencies = [
  "ab-core-primitives",
+ "cast-as",
  "thiserror 2.0.24",
 ]
 
