@@ -407,13 +407,14 @@ where
             return Err(VirtualMemoryError::OutOfBoundsRead { address });
         }
 
-        // SAFETY: Only reading basic integers from initialized memory
+        // SAFETY: Only reading basic integers from initialized memory, `offset` is within it and
+        // hence doesn't truncate as checked above
         unsafe {
             Ok(self
                 .data
                 .as_ptr()
                 .cast::<T>()
-                .byte_add(offset as usize)
+                .byte_add(offset.wrapping_cast::<usize>())
                 .read_unaligned())
         }
     }
@@ -426,7 +427,7 @@ where
     {
         // SAFETY: Guaranteed by function contract
         unsafe {
-            let offset = address.unchecked_sub(BASE_ADDR) as usize;
+            let offset = address.unchecked_sub(BASE_ADDR).wrapping_cast::<usize>();
             self.data
                 .as_ptr()
                 .cast::<T>()
@@ -459,7 +460,9 @@ where
             return &[];
         }
 
-        let remaining = self.data.get(offset as usize..).unwrap_or_default();
+        // Doesn't truncate, checked above
+        let offset = offset.wrapping_cast::<usize>();
+        let remaining = self.data.get(offset..).unwrap_or_default();
         remaining.get(..usize::cast_from(len)).unwrap_or(remaining)
     }
 
@@ -476,12 +479,13 @@ where
             return Err(VirtualMemoryError::OutOfBoundsWrite { address });
         }
 
-        // SAFETY: Only writing basic integers to initialized memory
+        // SAFETY: Only writing basic integers to initialized memory, `offset` is within it and
+        // hence doesn't truncate as checked above
         unsafe {
             self.data
                 .as_mut_ptr()
                 .cast::<T>()
-                .byte_add(offset as usize)
+                .byte_add(offset.wrapping_cast::<usize>())
                 .write_unaligned(value);
         }
 
@@ -497,10 +501,12 @@ where
             return Err(VirtualMemoryError::OutOfBoundsWrite { address });
         }
 
+        // Doesn't truncate, checked above
+        let offset = offset.wrapping_cast::<usize>();
         let len = data.len();
         let Some(target_data) = self
             .data
-            .get_mut(offset as usize..)
+            .get_mut(offset..)
             .and_then(const |data| data.get_mut(..len))
         else {
             cold_path();
@@ -549,8 +555,10 @@ where
             return Err(VirtualMemoryError::OutOfBoundsRead { address });
         }
 
+        // Doesn't truncate, checked above
+        let offset = offset.wrapping_cast::<usize>();
         self.data
-            .get(offset as usize..)
+            .get(offset..)
             .and_then(const |data| data.get(..usize::cast_from(len)))
             .ok_or(VirtualMemoryError::OutOfBoundsRead { address })
     }
@@ -570,11 +578,14 @@ where
         address: u64,
         size: usize,
     ) -> Result<&mut [u8], VirtualMemoryError> {
-        let Some(offset) = address.checked_sub(BASE_ADDR) else {
+        // An offset that doesn't fit into `usize` is past the end of the memory too
+        let Some(offset) = address
+            .checked_sub(BASE_ADDR)
+            .and_then(u64::checked_cast::<usize>)
+        else {
             cold_path();
             return Err(VirtualMemoryError::OutOfBoundsRead { address });
         };
-        let offset = offset as usize;
 
         let Some(slice) = self
             .data
@@ -779,7 +790,9 @@ where
         program_counter: &PC,
     ) -> ExecutionResult<Reg> {
         ExecutionResult::Err(ExecutionError::IllegalInstruction {
-            address: PackedAddress::new(program_counter.old_pc(size_of::<u32>() as u8)),
+            address: PackedAddress::new(
+                program_counter.old_pc(const { size_of::<u32>().strict_cast::<u8>() }),
+            ),
         })
     }
 }

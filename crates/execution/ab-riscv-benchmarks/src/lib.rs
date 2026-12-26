@@ -1,4 +1,5 @@
 #![cfg_attr(target_env = "abundance", no_std)]
+#![feature(const_trait_impl, integer_casts)]
 
 pub mod ed25519;
 #[cfg(not(target_env = "abundance"))]
