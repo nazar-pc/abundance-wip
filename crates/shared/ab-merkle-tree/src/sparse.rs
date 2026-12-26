@@ -382,7 +382,8 @@ where
                     Leaf::Occupied { leaf } => *leaf,
                     Leaf::OccupiedOwned { leaf } => leaf,
                     Leaf::Empty { skip_count } => {
-                        let buffer_end = num_leaves as usize % BUFFER_NUM_LEAVES::<H>;
+                        let buffer_end =
+                            num_leaves.wrapping_cast::<usize>() % BUFFER_NUM_LEAVES::<H>;
                         if buffer_start != buffer_end {
                             // SAFETY: Leaves were written to the buffer from `buffer_start` up to
                             // the index of the current leaf
@@ -403,13 +404,13 @@ where
                         num_leaves =
                             Self::checked_skip(&mut processed_some, num_leaves, skip_count.get())?;
                         // Truncation keeps the lowest bits, which are the index in the buffer
-                        buffer_start = num_leaves as usize % BUFFER_NUM_LEAVES::<H>;
+                        buffer_start = num_leaves.wrapping_cast::<usize>() % BUFFER_NUM_LEAVES::<H>;
                         return Some(());
                     }
                 };
 
                 // Truncation keeps the lowest bits, which are the index in the buffer
-                let buffer_index = num_leaves as usize % BUFFER_NUM_LEAVES::<H>;
+                let buffer_index = num_leaves.wrapping_cast::<usize>() % BUFFER_NUM_LEAVES::<H>;
                 buffer
                     .get_mut(buffer_index)
                     .expect("Index is a remainder of division by the buffer size; qed")
@@ -437,7 +438,7 @@ where
                 Some(())
             })?;
 
-            let buffer_end = num_leaves as usize % BUFFER_NUM_LEAVES::<H>;
+            let buffer_end = num_leaves.wrapping_cast::<usize>() % BUFFER_NUM_LEAVES::<H>;
             if buffer_start != buffer_end {
                 // SAFETY: Leaves were written to the buffer from `buffer_start` up to the index of
                 // the last leaf
@@ -524,8 +525,8 @@ where
         end: usize,
     ) {
         // Truncation keeps the lowest bits, which are the index in the buffer
-        let buffer_first_leaf =
-            leaf_index - u128::cast_from(leaf_index as usize % BUFFER_NUM_LEAVES::<H>);
+        let buffer_first_leaf = leaf_index
+            - u128::cast_from(leaf_index.wrapping_cast::<usize>() % BUFFER_NUM_LEAVES::<H>);
 
         while start < end {
             // The largest subtree that starts at a multiple of its size and ends within the range

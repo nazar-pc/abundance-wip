@@ -85,6 +85,11 @@ and prefer obvious code to clever code.
 * Use `T::cast_from(value)` from the `cast-as` crate for lossless conversions of `usize` and `isize` that
   `T::from(value)` doesn't support, like `u32` to `usize` or `usize` to `u64`. `u64` to `usize` only compiles on 64-bit
   platforms, so crates that also support 32-bit ones need `usize::try_from(value)` for it.
+* Make it clear what happens to values that don't fit in narrowing conversions. `T::try_from(value)` is the default, use
+  `value.strict_cast::<T>()` in constants, where it fails the compilation. When dropping upper bits is intentional, use
+  `value.truncate::<T>()`, or `value.wrapping_cast::<T>()` for conversions that `truncate()` doesn't support, like `u64`
+  to `usize`. These two are also an option where a panicking branch is not acceptable (`no-panic`, shaders, hot code) and
+  the value always fits, but the compiler can't prove it, with a comment explaining why it doesn't truncate.
 * Clippy requires a `// SAFETY:` comment on every `unsafe` block and a `# Safety` section on public `unsafe` functions,
   which internal ones get here too. What it can't check is the comment itself: a proof of soundness that can't be broken
   through the public API from safe Rust, referring to the invariant rather than to what the code does:

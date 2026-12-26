@@ -179,7 +179,8 @@ where
             }
 
             // Truncation keeps the lowest bits, which are the index in the buffer
-            let buffer_index = num_leaves as usize % BUFFER_NUM_LEAVES_FOR::<MAX_N, H>;
+            let buffer_index =
+                num_leaves.wrapping_cast::<usize>() % BUFFER_NUM_LEAVES_FOR::<MAX_N, H>;
             buffer
                 .get_mut(buffer_index)
                 .expect("Index is a remainder of division by the buffer size; qed")
@@ -207,7 +208,7 @@ where
         }
 
         // Truncation keeps the lowest bits, which are the number of leaves in the buffer
-        let num_buffered = num_leaves as usize % BUFFER_NUM_LEAVES_FOR::<MAX_N, H>;
+        let num_buffered = num_leaves.wrapping_cast::<usize>() % BUFFER_NUM_LEAVES_FOR::<MAX_N, H>;
         // SAFETY: Leaves were written to the buffer up to `num_buffered`, it starts at a multiple
         // of its size, and `num_leaves` is not larger than `MAX_N`
         unsafe {
@@ -723,7 +724,7 @@ where
         }
 
         // `active_levels` here contains the number of leaves after above loop
-        if target_index >= num_leaves as usize {
+        if u64::cast_from(target_index) >= num_leaves {
             // If no leaves were provided
             return None;
         }
@@ -821,7 +822,8 @@ where
             }
 
             // Truncation keeps the lowest bits, which are the index in the buffer
-            let buffer_index = num_leaves as usize % BUFFER_NUM_LEAVES_FOR::<MAX_N, H>;
+            let buffer_index =
+                num_leaves.wrapping_cast::<usize>() % BUFFER_NUM_LEAVES_FOR::<MAX_N, H>;
             buffer
                 .get_mut(buffer_index)
                 .expect("Index is a remainder of division by the buffer size; qed")
@@ -850,7 +852,7 @@ where
         }
 
         // Truncation keeps the lowest bits, which are the number of leaves in the buffer
-        let num_buffered = num_leaves as usize % BUFFER_NUM_LEAVES_FOR::<MAX_N, H>;
+        let num_buffered = num_leaves.wrapping_cast::<usize>() % BUFFER_NUM_LEAVES_FOR::<MAX_N, H>;
         // SAFETY: Leaves were written to the buffer up to `num_buffered`
         unsafe {
             Self::push_buffered_leaves_with_proof::<MAX_N>(
@@ -926,10 +928,11 @@ where
     ) {
         let first_leaf = num_leaves - u64::cast_from(num_buffered);
         // Index of the target leaf in the buffer, or the number of buffered leaves if it is not
-        // there
+        // there, doesn't truncate since the latter is `usize`
         let target_offset = target_index
             .wrapping_sub(first_leaf)
-            .min(u64::cast_from(num_buffered)) as usize;
+            .min(u64::cast_from(num_buffered))
+            .wrapping_cast::<usize>();
         let mut start = 0;
         while start < num_buffered {
             let end = match start.cmp(&target_offset) {

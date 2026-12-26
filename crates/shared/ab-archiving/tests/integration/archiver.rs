@@ -94,7 +94,7 @@ fn archiver() {
             },
             BlockObject {
                 hash: Blake3Hash::default(),
-                offset: RecordedHistorySegment::SIZE as u32 / 3,
+                offset: u32::try_from(RecordedHistorySegment::SIZE).unwrap() / 3,
             },
         ];
 
@@ -127,15 +127,15 @@ fn archiver() {
         let block_objects = vec![
             BlockObject {
                 hash: Blake3Hash::default(),
-                offset: RecordedHistorySegment::SIZE as u32 / 6,
+                offset: u32::try_from(RecordedHistorySegment::SIZE).unwrap() / 6,
             },
             BlockObject {
                 hash: Blake3Hash::default(),
-                offset: RecordedHistorySegment::SIZE as u32 / 5,
+                offset: u32::try_from(RecordedHistorySegment::SIZE).unwrap() / 5,
             },
             BlockObject {
                 hash: Blake3Hash::default(),
-                offset: RecordedHistorySegment::SIZE as u32 / 3 * 2 - 200,
+                offset: u32::try_from(RecordedHistorySegment::SIZE).unwrap() / 3 * 2 - 200,
             },
         ];
         (block, block_objects)
@@ -234,7 +234,7 @@ fn archiver() {
                     position,
                     piece.is_valid(
                         &super_segment.header.root,
-                        super_segment.segment_roots.len() as u32,
+                        u32::try_from(super_segment.segment_roots.len()).unwrap(),
                         super_segment.header.max_segment_index.as_inner(),
                         segment_index.first_piece_index()
                             + PieceIndex::from(u64::cast_from(position)),
@@ -345,7 +345,9 @@ fn archiver() {
                 .map(
                     |(segment_position, archived_segment)| ShardSegmentRootWithPosition {
                         shard_index: TEST_SHARD_INDEX,
-                        segment_position: SegmentPosition::from(segment_position as u32),
+                        segment_position: SegmentPosition::from(
+                            u32::try_from(segment_position).unwrap(),
+                        ),
                         local_segment_index: archived_segment.segment_header.index.as_inner(),
                         segment_root: archived_segment.segment_header.root,
                     },
@@ -363,7 +365,7 @@ fn archiver() {
                 .as_inner()
                 + SegmentIndex::ONE
                 + SegmentIndex::from(u64::cast_from(segment_position));
-            let segment_position = SegmentPosition::from(segment_position as u32);
+            let segment_position = SegmentPosition::from(u32::try_from(segment_position).unwrap());
             let segment_proof = super_segment.proof_for_segment(segment_position).unwrap();
             for piece in archived_segment.pieces.iter_mut() {
                 piece.header.segment_proof = segment_proof;
@@ -392,7 +394,7 @@ fn archiver() {
                         position,
                         piece.is_valid(
                             &super_segment.header.root,
-                            super_segment.segment_roots.len() as u32,
+                            u32::try_from(super_segment.segment_roots.len()).unwrap(),
                             super_segment.header.max_segment_index.as_inner(),
                             segment_index.first_piece_index()
                                 + PieceIndex::from(u64::cast_from(position)),
@@ -481,7 +483,7 @@ fn archiver() {
                     position,
                     piece.is_valid(
                         &super_segment.header.root,
-                        super_segment.segment_roots.len() as u32,
+                        u32::try_from(super_segment.segment_roots.len()).unwrap(),
                         super_segment.header.max_segment_index.as_inner(),
                         segment_index.first_piece_index()
                             + PieceIndex::from(u64::cast_from(position)),
@@ -597,7 +599,7 @@ fn object_on_the_edge_of_segment() {
     assert_eq!(object_mapping.len(), 0);
 
     let archived_segment = archived_segments.into_iter().next().unwrap();
-    let left_unarchived_from_first_block = first_block.len() as u32
+    let left_unarchived_from_first_block = u32::try_from(first_block.len()).unwrap()
         - archived_segment
             .segment_header
             .last_archived_block
@@ -610,12 +612,16 @@ fn object_on_the_edge_of_segment() {
     let object_mapping = BlockObject {
         hash: Blake3Hash::default(),
         // Offset is designed to fall exactly on the edge of the segment
-        offset: (RecordedHistorySegment::SIZE
-            - PARENT_SEGMENT_HEADER_ITEM_SIZE
-            - BLOCK_CONTINUATION_ITEM_OVERHEAD
-            // Block continuation segment item bytes (that didn't fit into the very first segment)
-            - usize::cast_from(left_unarchived_from_first_block)
-            - BLOCK_ITEM_OVERHEAD) as u32,
+        offset: u32::try_from(
+            RecordedHistorySegment::SIZE
+                - PARENT_SEGMENT_HEADER_ITEM_SIZE
+                - BLOCK_CONTINUATION_ITEM_OVERHEAD
+                // Block continuation segment item bytes (that didn't fit into the very first
+                // segment)
+                - usize::cast_from(left_unarchived_from_first_block)
+                - BLOCK_ITEM_OVERHEAD,
+        )
+        .unwrap(),
     };
     let mut mapped_bytes = [0u8; 32];
     rng.fill_bytes(&mut mapped_bytes);

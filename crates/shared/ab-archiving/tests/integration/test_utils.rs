@@ -153,8 +153,9 @@ impl TestArchiver {
                 };
 
                 let derived_segment = loop {
-                    let (header, body) =
-                        self.blocks[(block_number - self.first_block_number) as usize].clone();
+                    let (header, body) = self.blocks
+                        [usize::try_from(block_number - self.first_block_number).unwrap()]
+                    .clone();
                     match segment_deriver.add_block(header, body).unwrap() {
                         DeriveProgress::NeedMoreBlocks(next_segment_deriver) => {
                             segment_deriver = next_segment_deriver;
@@ -172,8 +173,10 @@ impl TestArchiver {
                 // segments
                 let last_archived_block_number =
                     u64::from(segment_header.last_archived_block.number());
-                self.blocks
-                    .drain(..(last_archived_block_number - self.first_block_number) as usize);
+                self.blocks.drain(
+                    ..usize::try_from(last_archived_block_number - self.first_block_number)
+                        .unwrap(),
+                );
                 self.first_block_number = last_archived_block_number;
                 self.last_segment_header = Some(*segment_header);
 

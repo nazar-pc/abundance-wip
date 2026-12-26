@@ -105,7 +105,7 @@ fn piece_reconstruction_works() {
             reconstructor
                 .reconstruct_piece(
                     &maybe_pieces,
-                    PiecePosition::from(*missing_piece_position as u8),
+                    PiecePosition::from(u8::try_from(*missing_piece_position).unwrap()),
                 )
                 .unwrap()
         })
@@ -185,7 +185,7 @@ fn piece_reconstruction_from_parity_pieces_works() {
         let reconstructed_piece = reconstructor
             .reconstruct_piece(
                 &maybe_pieces,
-                PiecePosition::from(missing_piece_position as u8),
+                PiecePosition::from(u8::try_from(missing_piece_position).unwrap()),
             )
             .unwrap();
 
