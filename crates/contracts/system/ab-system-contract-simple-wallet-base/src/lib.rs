@@ -16,6 +16,8 @@
     const_block_items,
     const_convert,
     const_trait_impl,
+    integer_casts,
+    integer_widen_truncate,
     maybe_uninit_as_bytes,
     mut_restriction,
     slice_ptr_get

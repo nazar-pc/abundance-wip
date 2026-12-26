@@ -93,7 +93,7 @@ impl OutputAllocator for OutputBufferAllocator {
         self.used = used;
 
         // Doesn't truncate, `offset` is at most `self.size`, which is at most `u32::MAX`
-        Ok(offset as u32)
+        Ok(offset.wrapping_cast::<u32>())
     }
 }
 
@@ -189,7 +189,7 @@ impl<'payload> MethodSink<'payload> for ExternalArgsWriter<'_> {
             } => (
                 NonNull::from_ref(bytes).as_non_null_ptr(),
                 // Doesn't truncate, the size was read from the payload as `u32`
-                bytes.len() as u32,
+                bytes.len().wrapping_cast::<u32>(),
             ),
             DecodedInput::Output(output) => (
                 // SAFETY: Declared outputs are allocated within the output buffer in
@@ -233,7 +233,7 @@ impl<'payload> MethodSink<'payload> for ExternalArgsWriter<'_> {
             pending_output_size.write(PendingOutputSize {
                 output_index: output.output_index,
                 // Doesn't truncate, `external_args_buffer` has at most `u8::MAX` bytes
-                external_args_offset: external_args_offset as u8,
+                external_args_offset: external_args_offset.truncate::<u8>(),
             });
             self.num_pending_output_sizes += 1;
         }
