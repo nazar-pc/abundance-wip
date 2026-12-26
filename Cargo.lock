@@ -22,6 +22,7 @@ dependencies = [
  "ab-erasure-coding",
  "ab-io-type",
  "ab-merkle-tree",
+ "cast-as",
  "chacha20",
  "criterion",
  "rayon",
@@ -332,6 +333,7 @@ dependencies = [
  "array-reshape",
  "bech32",
  "blake3",
+ "cast-as",
  "chacha20",
  "const-fn-specialization",
  "criterion",
@@ -370,6 +372,7 @@ name = "ab-direct-io-file"
 version = "0.3.0"
 dependencies = [
  "ab-aligned-buffer",
+ "cast-as",
  "libc",
  "parking_lot 0.13.0",
  "tempfile",
@@ -383,6 +386,7 @@ version = "0.1.0"
 dependencies = [
  "ab-core-primitives",
  "blake3",
+ "cast-as",
  "chacha20",
  "criterion",
  "rayon",
@@ -573,6 +577,7 @@ name = "ab-io-type"
 version = "0.4.0"
 dependencies = [
  "ab-io-type-derive",
+ "cast-as",
  "parity-scale-codec",
  "serde",
  "trybuild",
@@ -594,6 +599,7 @@ dependencies = [
  "ab-blake3",
  "ab-merkle-tree",
  "array-reshape",
+ "cast-as",
  "chacha20",
  "criterion",
  "no-panic",
@@ -611,6 +617,7 @@ dependencies = [
  "async-trait",
  "backon",
  "blake3",
+ "cast-as",
  "clap",
  "derive_more",
  "event-listener-primitives",
@@ -708,6 +715,7 @@ dependencies = [
  "ab-core-primitives",
  "array-reshape",
  "blake3",
+ "cast-as",
  "chacha20",
  "criterion",
  "derive_more",
@@ -947,6 +955,7 @@ dependencies = [
  "ab-wots",
  "array-reshape",
  "blake3",
+ "cast-as",
  "criterion",
  "hex",
  "no-panic",
@@ -1586,6 +1595,12 @@ name = "cast"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37b2a672a2cb129a2e41c10b1224bb368f9f37a2b16b612598138befd7b37eb5"
+
+[[package]]
+name = "cast-as"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f193d1afcdeff9f52d47f1100b60a7a39312976e7b8d7a54f23c903b4eaa7c31"
 
 [[package]]
 name = "cc"
