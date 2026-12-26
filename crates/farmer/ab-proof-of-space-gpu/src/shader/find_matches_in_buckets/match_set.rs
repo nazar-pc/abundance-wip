@@ -55,7 +55,9 @@ impl MatchSet {
         let ms = &mut self.ms[bucket_offset * WORDS_PER_ENTRY + usize::cast_from(m / u32::BITS)];
         let m_bit = 1 << (m % u32::BITS);
         let entry_counts = &mut self.entry_counts[bucket_offset / COUNTS_PER_WORD];
-        let entry_count = num_matches << ((bucket_offset % COUNTS_PER_WORD) as u32 * u8::BITS);
+        // Doesn't truncate, the remainder is below `COUNTS_PER_WORD`
+        let entry_count =
+            num_matches << ((bucket_offset % COUNTS_PER_WORD).wrapping_cast::<u32>() * u8::BITS);
         let block_count = &mut self.block_counts[bucket_offset / ENTRIES_PER_BLOCK];
 
         if cfg!(target_arch = "spirv") {
@@ -131,7 +133,9 @@ impl MatchSet {
         }
 
         // Only keep counts of entries before `bucket_offset` in the last word
-        let last_word_mask = (1 << ((bucket_offset % COUNTS_PER_WORD) as u32 * u8::BITS)) - 1;
+        // Doesn't truncate, the remainder is below `COUNTS_PER_WORD`
+        let last_word_mask =
+            (1 << ((bucket_offset % COUNTS_PER_WORD).wrapping_cast::<u32>() * u8::BITS)) - 1;
         let mut byte_sums = Self::sum_bytes(self.entry_counts[word_index] & last_word_mask);
         // TODO: More idiomatic version currently doesn't compile:
         //  https://github.com/Rust-GPU/rust-gpu/issues/241#issuecomment-3005693043

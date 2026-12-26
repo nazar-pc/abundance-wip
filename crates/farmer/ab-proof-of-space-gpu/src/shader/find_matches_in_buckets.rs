@@ -157,7 +157,7 @@ pub(super) unsafe fn find_matches_in_buckets_impl(
 
     const {
         // `CHUNK_SIZE` with `PARAM_M` must cover workgroup exactly
-        assert!(CHUNK_SIZE as u32 * u32::from(PARAM_M) == WORKGROUP_SIZE);
+        assert!(CHUNK_SIZE.strict_cast::<u32>() * u32::from(PARAM_M) == WORKGROUP_SIZE);
         // The bucket size should be possible to iterate in exact chunks
         assert!(REDUCED_BUCKET_SIZE.is_multiple_of(CHUNK_SIZE));
     }
@@ -241,7 +241,7 @@ pub(super) unsafe fn find_matches_in_buckets_impl(
             let r_target = LeftTarget::new(parity, m).calculate(left_r);
             // SAFETY: `bucket_offset` is guaranteed to be within `0..MAX_BUCKET_SIZE` range,
             // `r_target` is guaranteed to be within `0..PARAM_BC` range
-            let first_match = unsafe { Match::new(bucket_offset as u32, r_target) };
+            let first_match = unsafe { Match::new(bucket_offset.wrapping_cast::<u32>(), r_target) };
 
             if match_index < REDUCED_MATCHES_COUNT {
                 matches[match_index].write(first_match);
@@ -260,7 +260,9 @@ pub(super) unsafe fn find_matches_in_buckets_impl(
 
     workgroup_memory_barrier_with_group_sync();
 
-    match_set.num_matches().min(REDUCED_MATCHES_COUNT as u32)
+    match_set
+        .num_matches()
+        .min(const { REDUCED_MATCHES_COUNT.strict_cast::<u32>() })
 }
 
 /// # Safety
@@ -297,7 +299,7 @@ pub unsafe fn find_matches_in_buckets(
     matches_count.write(unsafe {
         find_matches_in_buckets_impl(
             local_invocation_id,
-            left_bucket_index as u32,
+            workgroup_id,
             left_bucket,
             right_bucket,
             matches,
