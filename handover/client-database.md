@@ -67,7 +67,7 @@ protocol decisions that the book marks with `TODO` comments.
 The fork choice rule, the references to beacon chain blocks and sync also affect the database, see
 [below](#gaps-in-the-database-that-sharding-will-hit).
 
-**Then, roughly in this order:**
+**Then, roughly in this order** ([Sharding](sharding.md#proposed-order) has a newer proposal, with production first):
 
 1. Real intermediate shard blocks in the beacon chain block builder (`ab-client-block-builder/src/beacon_chain.rs`), and
    checks of their headers in verification (`ab-client-block-verification/src/beacon_chain.rs`). Both have a `TODO`, and
@@ -376,7 +376,7 @@ in PR 1010 and at the end of PR 1016 had this shape. `Fault::Tear { num_pages: 0
 
 ## What should move into the repository
 
-The parts that stay true are on `claude/client-database-knowledge`: a skill with rejected proposals and plans for state,
-documentation of database instances of shards, `TODO`s for the first two gaps and for running shards in the node, times
-of tests from CI logs, and two rules for `CONTRIBUTING.md`. Once that is merged, only the numbers, the other gaps and the
-order of work are left here.
+Nothing at the moment. The parts that stay true were merged in PR 1075: a skill with rejected proposals and plans for
+state, documentation of database instances of shards, `TODO`s for the first two gaps and for running shards in the node,
+times of tests from CI logs, and two rules for `CONTRIBUTING.md`. Only the numbers, the other gaps and the order of work
+are left here.

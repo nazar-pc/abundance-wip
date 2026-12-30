@@ -7,6 +7,7 @@ branch isn't meant to be merged.
 | Page                                  | What it covers                                                                                    |
 |---------------------------------------|---------------------------------------------------------------------------------------------------|
 | [Client database](client-database.md) | The database, running shards on it, gaps that sharding will hit, sizes, state, Miri time in CI    |
+| [Sharding](sharding.md)            | Findings about intermediate shards and a proposed order of work, not decided yet                  |
 | [Other areas](other-areas.md)         | Shard blocks in consensus, node tasks, execution, wallet, Merkle trees, RISC-V, tests of the node |
 
 Read `CONTRIBUTING.md`, the skills in `.agents/skills/` and the book's `Consensus/` chapters first. They were extended a
@@ -24,7 +25,7 @@ open are in them. The original design documents and notes are lost.
 
 1. **Sharding.** This is where the project is going (see the status update of 2026-12-24), and most open items belong to
    it. It starts with decisions that the book marks with `TODO` comments, see [what to work on
-   next](client-database.md#what-to-work-on-next).
+   next](client-database.md#what-to-work-on-next) and the newer [findings and order](sharding.md).
 2. **Gaps in the database for shards.** A shard with old data can't be Snap synced, and the fork choice is fixed to
    block numbers. Both should be decided along with sync and the fork choice rule, see
    [gaps](client-database.md#gaps-in-the-database-that-sharding-will-hit).
