@@ -14,8 +14,8 @@ By the maintainer on 2026-12-30:
   fixed, see [below](#a-segment-of-an-abandoned-shard-block-gets-confirmed).
 - **All references of a shard chain are on one beacon chain.** A fork of the beacon chain forks its shards too. Shards
   don't wait for confirmation of the beacon chain blocks they reference.
-- **Producers reference a block 1 or 2 below the best beacon chain block**, so that short forks of the beacon chain
-  don't invalidate shard blocks. The exact rule isn't decided, see [below](#references-to-the-beacon-chain).
+- **Producers reference the block 2 below the best beacon chain block**, so that short forks of the beacon chain don't
+  invalidate shard blocks. Consensus allows **at most 6 newer blocks**, see [below](#references-to-the-beacon-chain).
 - **No buffering of blocks that may be invalid.**
 - **The first block of a shard** is computed by every node from the shard index and the beacon chain block that created
   the shard, the genesis block for the initial shards. How shards are added later is open.
@@ -26,15 +26,16 @@ By the maintainer on 2026-12-30:
 
 ## References to the beacon chain
 
-Proposed, waiting for an answer. A shard block at slot `s` that references `R` is valid on a beacon chain if:
+A shard block at slot `s` that references `R` is valid on a beacon chain if:
 
-1. `R` is on that chain, at or after the reference of the parent block, and its slot is below `s`;
-2. at most 6 blocks of that chain are after `R` and have a slot below `s`;
-3. its Proof-of-Time outputs are the ones of that chain. This also follows from `R` alone if `R` is at or after every
-   injection block whose change is in effect by the future slot of the shard block.
+1. `R` is on that chain, at or after the reference of the parent block;
+2. at most 6 blocks of that chain are after `R` and have a slot below `s`. **Open:** whether at least 2 are required too.
 
-Producers reference the parent of the best block. The limit is in blocks, because a limit in slots has to be long enough
-for natural gaps between beacon chain blocks, and then it is too long otherwise.
+Its Proof-of-Time outputs are checked as if the block extended the newest block of that chain with a slot below `s`, not
+from `R`. An injection block can be between `R` and that block, and then the header of `R` doesn't know the entropy yet.
+
+The limit is in blocks, because a limit in slots has to be long enough for natural gaps between beacon chain blocks, and
+then it is too long otherwise.
 
 Simulated with the scripts in [simulations](simulations): 1/12 slot probability, the same network delay between all
 farms, 1.2 to 1.5 million slots, one seed. The attacker has 30% of the space and does selfish mining, which isn't
@@ -47,16 +48,25 @@ necessarily its best strategy against shards.
 | 2 below the best block                 | less than 0.01%             | 0.6 to 0.8%             |
 | Newest block at least 11 slots earlier | 0.9 to 1.2%                 | 9 to 11%                |
 
-Requiring that newest block exactly loses another 15 to 16% of shard blocks with the attacker: it publishes blocks late,
-and shard blocks that couldn't know them become invalid. So the limit needs slack. References to the parent of the best
-block have more than this many newer blocks:
+Requiring that newest block exactly loses another 15 to 16% of shard blocks with the attacker: it publishes beacon chain
+blocks late, and shard blocks whose producers couldn't know them become invalid. So the limit needs slack. This is how
+often honest references have more newer blocks than the limit, with the attacker. Without it they never do:
 
-| Limit in blocks | Without attacker | With attacker |
-|-----------------|------------------|---------------|
-| 2               | 0%               | 13 to 15%     |
-| 4               | 0%               | 2.0 to 2.9%   |
-| 6               | 0%               | 0.3 to 0.5%   |
-| 8               | 0%               | 0.03 to 0.08% |
+| Limit in blocks | 1 below the best block | 2 below the best block |
+|-----------------|------------------------|------------------------|
+| 4               | 2.0 to 2.9%            | 5.6 to 7.0%            |
+| 6               | 0.3 to 0.5%            | 0.9 to 1.4%            |
+| 8               | 0.03 to 0.08%          | 0.1 to 0.2%            |
+
+A producer with a newer reference forces it on blocks after its own, since references can't go back. In a simulation of
+one shard (4 seeds of 150,000 slots), an attacker with 30% of the space of both chains that always references the best
+block:
+
+- lowers its own share of shard blocks, from 30.8 to 28.3% with 1 s of delay and from 35.7 to 32.2% with 3 s;
+- raises the share of honest shard blocks that are lost, from 6.5 to 9.8% and from 25.2 to 27.2%.
+
+So there is nothing to gain, but it can do damage. Requiring at least 2 newer blocks would prevent it, and invalidates
+about 0.02% of honest shard blocks that reference 2 below the best block.
 
 ## Findings
 
