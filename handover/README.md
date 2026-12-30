@@ -7,7 +7,7 @@ branch isn't meant to be merged.
 | Page                                  | What it covers                                                                                    |
 |---------------------------------------|---------------------------------------------------------------------------------------------------|
 | [Client database](client-database.md) | The database, running shards on it, gaps that sharding will hit, sizes, state, Miri time in CI    |
-| [Sharding](sharding.md)            | Findings about intermediate shards and a proposed order of work, not decided yet                  |
+| [Sharding](sharding.md)               | Decisions and findings about intermediate shards, a proposed order of work, simulations           |
 | [Other areas](other-areas.md)         | Shard blocks in consensus, node tasks, execution, wallet, Merkle trees, RISC-V, tests of the node |
 
 Read `CONTRIBUTING.md`, the skills in `.agents/skills/` and the book's `Consensus/` chapters first. They were extended a
