@@ -1,5 +1,5 @@
-# How far behind references one or two blocks below the best block get, see "References to the beacon chain" in
-# ../sharding.md. Arguments: attacker share, network delay in slots.
+# How often references of shard blocks to the beacon chain are replaced or get too old, the source of the numbers in
+# "Beacon chain forks and shards" in Security.md of the book. Arguments: attacker share, network delay in slots.
 import random, math, sys, collections
 P=1/12; A=4  # slot probability, authoring delay
 def run(slots, delay, alpha, seed, fixed=(0,4,8,11,16,24), lags=(0,1,2,3), dlags=((11,1),(3,1),(3,2))):
@@ -74,22 +74,24 @@ def run(slots, delay, alpha, seed, fixed=(0,4,8,11,16,24), lags=(0,1,2,3), dlags
     while b>=0: chain.append(b); b=par[b]
     chain.reverse(); on=set(chain); cs=[slot[b] for b in chain]
     import bisect
-    cnt={1:collections.Counter(),2:collections.Counter()}; gap={1:collections.Counter(),2:collections.Counter()}; n=0
+    n=0;out=collections.Counter()
     for S,r in samples:
         if S>slots-3000: break
-        for L in (1,2):
+        n+=1
+        i=bisect.bisect_left(cs,S)-1
+        for L in (0,1,2,3):
             R=r['lag',L]
-            if R not in on: continue
-            i=bisect.bisect_left(cs,S)-1  # newest block with slot < S on the final chain
-            cnt[L][i-chain.index(R) if False else num[chain[i]]-num[R]]+=1
-            gap[L][S-slot[R]]+=1
-    return cnt,gap
-alpha,delay=float(sys.argv[1]),int(sys.argv[2])
-c1={1:collections.Counter(),2:collections.Counter()}; g1={1:collections.Counter(),2:collections.Counter()}
-c,g=run(1200000,delay,alpha,int(alpha*100)+delay)
-out=f'alpha={alpha} delay={delay}\n'
-for L in (1,2):
-    t=sum(c[L].values())
-    out+=f'  lag {L}: P(more than M newer blocks) '+' '.join(f'M={M}:{sum(v for k,v in c[L].items() if k>M)/t*100:.4f}%' for M in range(1,11))+'\n'
-    out+=f'  lag {L}: P(slots behind > K) '+' '.join(f'K={K}:{sum(v for k,v in g[L].items() if k>K)/t*100:.4f}%' for K in (30,50,75,100,150,200))+'\n'
-print(out,end='')
+            if R not in on: out['replaced',L]+=1; continue
+            c=num[chain[i]]-num[R]
+            for M in (4,5,6,7,8): out['more',L,M]+=c>M
+            out['fewer2',L]+=c<2
+    return n,out
+if __name__=='__main__':
+    alpha,delay=float(sys.argv[1]),int(sys.argv[2]); rs=[]
+    for seed in range(4):
+        n,o=run(600000,delay,alpha,seed+1); rs.append((n,o))
+    def f(k): 
+        v=[o[k]/n*100 for n,o in rs]; return f'{sum(v)/len(v):.3f} [{min(v):.3f}-{max(v):.3f}]'
+    print(f'alpha={alpha} delay={delay}')
+    print('  replaced', {L:f(('replaced',L)) for L in range(4)})
+    print('  lag2 more than', {M:f(('more',2,M)) for M in (4,5,6,7,8)}, 'fewer than 2', f(('fewer2',2)))

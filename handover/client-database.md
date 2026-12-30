@@ -53,15 +53,12 @@ All database work is merged, nothing is pending on a branch:
 The main track is getting intermediate shards to run. Most of it isn't database work, and several parts wait for
 protocol decisions that the book marks with `TODO` comments.
 
-**Decisions needed first.** Each has a `TODO` on the page given:
+**Decisions needed first.** The fork choice rule, references to beacon chain blocks, Proof-of-Time outputs of shard
+blocks and where the first block of a shard comes from are decided, see [Sharding](sharding.md#decisions). Still open,
+each with a `TODO` on the page given:
 
-- the fork choice rule (`Blocks/Confirmation.md`, `Security.md`);
-- which beacon chain blocks a shard block can reference, what happens to shard blocks when that beacon chain block is
-  replaced, and which fork a shard prefers (`Sharding/Shard_blocks.md`);
-- how Proof-of-Time outputs of a shard block are checked before a beacon chain block has checkpoints for its slots
-  (`Sharding/Shard_blocks.md`);
-- which blocks of child shards can be included: depth, continuity, solutions and seals (`Sharding/Shard_blocks.md`);
-- how the number of shards increases and how a new shard starts (`Sharding/Shard_hierarchy.md`);
+- which blocks of child shards can be included: delay, continuity, solutions and seals (`Sharding/Shard_blocks.md`);
+- how the number of shards increases and what is in the first block of a shard (`Sharding/Shard_hierarchy.md`);
 - how nodes sync (`Archival_history/Retrieval_and_storage.md`, `Security.md`).
 
 The fork choice rule, the references to beacon chain blocks and sync also affect the database, see
