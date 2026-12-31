@@ -141,14 +141,12 @@ at any time. Possible ways out: a method that opens a shard without its old logs
 on top of existing data and starting the temporary log over. Snap sync of the beacon chain also has no verifiable source
 of the highest local segment indices of shards yet (`TODO` in `ab-client-database/src/state/segments.rs`).
 
-### The fork choice is fixed to block numbers
+### A new best block is always one block higher
 
-A block at `best_number + 1` always becomes the best block, on any fork. Everything else is a fork block. The book
-leaves the rule open. Its safety argument assumes a rule that prefers the chain that took more plotted space, which
-counting blocks doesn't do once forks retarget to different solution ranges. Any other rule has to change
-`persist_block()` and `BlockTree`, which keep the best chain at fork offset 0 and assume that a new best block adds
-exactly one block number. Replay also goes by block number, but takes the last block written at the highest one, so
-after a restart the best block can be on another fork.
+The longest chain is the best one, **decided** (see [sharding](sharding.md)). `persist_block()` and `BlockTree` keep the
+best chain at fork offset 0 and assume that a new best block adds exactly one block number. Shards need to go back to a
+lower best block when a referenced beacon chain block is replaced. Replay takes the last block written at the highest
+block number, so after a restart the best block can be on another fork.
 
 ### Shard blocks that a beacon chain reorg makes invalid
 

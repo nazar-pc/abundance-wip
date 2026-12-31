@@ -22,9 +22,9 @@ By the maintainer on 2026-12-30:
   Proof-of-Time outputs that it depends on isn't kept. Getting it again is up to the sync layer.
 - **The first block of a shard** is computed by every node from the shard index and the beacon chain block that created
   the shard, the genesis block for the initial shards. How shards are added later is open.
-- **Fork choice** (2026-12-31): the chain with the highest total weight on all chains, the one seen first if several have
-  the same. All blocks between two retargets have the same weight, so this is the longest chain almost always, and parent
-  and child shards agree.
+- **Fork choice** (2026-12-31): the longest chain on all chains, the one seen first if several have the same length.
+  Retargets measure the retarget interval before the last one, which is confirmed. So blocks with the same block number
+  have the same weight on all forks a node accepts, and the longest chain is the heaviest one.
 - **The slot worker doesn't choose between shards** (2026-12-31). A composite `BlockProducer` will contain producers for
   different kinds of shards and decide which ones to use for the solutions of a slot.
   Each producer gets all solutions (`Arc<[FarmerSolution]>`) and picks one it can use. `seal_block` is `AsyncFnOnce`, it
@@ -119,13 +119,14 @@ independently of the others, so a shard can come back with references to beacon 
 
 With the fork choice by total weight, the best block could also be lower than the highest one without any reference
 being replaced. That needs a lot in the database: stored weights, a best block separate from the highest one, and
-confirmation by the highest block. **Proposed instead** (2026-12-31, idea of the maintainer, details not decided): shift
-the source of retargets by the confirmation depth. Forks then share it, blocks with the same block number have the same
+confirmation by the highest block. **Decided instead** (2026-12-31, idea of the maintainer): shift the source of
+retargets by the confirmation depth. Forks then share it, blocks with the same block number have the same
 solution range on all of them, and the longest chain is the heaviest one.
 
 - At block `n`, measure the interval before the last one: `next_solution_range` is the solution range of block
   `n - retarget_interval`, adjusted by the slots from block `n - 2 * retarget_interval` to `n - retarget_interval`. This
-  needs `retarget_interval >= block_confirmation_depth`, so 200 blocks and not 180.
+  needs `retarget_interval >= block_confirmation_depth`, so 200 blocks and not 180. The dev chain uses 90, so its
+  database doesn't get larger from looking back two intervals.
 - Adjusting the current solution range by a delayed measurement corrects twice for the same change. With 200 blocks of
   delay and an interval of 180, block times then swing between about 6 and 28 slots and don't settle
   (`simulations/retarget.py`).
@@ -139,7 +140,8 @@ solution range on all of them, and the longest chain is the heaviest one.
 - Forks of a shard can still have different solution ranges for a few blocks around a retarget, since their blocks can
   reference beacon chain blocks on both sides of it. Following the longest chain is fine there: nobody but the beacon
   chain sets the solution range, so a fork can't make its own blocks cheaper.
-- A node that syncs from scratch may see forks deeper than the confirmation depth, there weight still matters.
+- A node that syncs from scratch may see forks deeper than the confirmation depth, there weight still matters. Nothing
+  uses `BlockWeight` until then.
 
 Going back to a lower best block is then only needed for shards, and comes with import of shard blocks.
 
@@ -177,9 +179,9 @@ doesn't include it. So balances of farmers must not be there.
    that apply to the child of a beacon chain block. The slot worker, shard blocks and light clients all need the latter.
 2. Fixtures of sealed blocks with valid solutions, used for whole beacon chain blocks first.
 3. Selection of solutions for each chain and sealing of several blocks.
-4. Database: the heaviest chain on the beacon chain (`BlockWeight::from_solution_range()` exists already), and going
-   back to a lower best block, which both this and shards need.
-5. Verification and import of intermediate shard blocks, then building and production.
+4. Retargets that only depend on confirmed blocks, so that the longest chain is the heaviest one.
+5. Verification and import of intermediate shard blocks, including going back to a lower best block in the database, then
+   building and production.
 6. One intermediate shard in the dev node. It works without networking: with one intermediate and one leaf shard, every
    solution is valid on all chains.
 7. The light client of child shards in the beacon chain, together with inclusion of real blocks in the builder.
@@ -190,7 +192,7 @@ doesn't include it. So balances of farmers must not be there.
 Production comes before inclusion, unlike in [client database](client-database.md#what-to-work-on-next). Intermediate
 shard blocks don't depend on being included, while inclusion without real blocks could only be tested with made-up ones.
 
-Step 1 is merged, without the import flow. Step 2 is on `claude/whole-block-verification-tests`. Step 3 is on `claude/solutions-for-several-chains`: the
+Steps 1 and 2 are merged, step 1 without the import flow. Step 3 is on `claude/solutions-for-several-chains`: the
 farmer sends its farm commitments root with each solution, the slot worker passes on all solutions, and `BlockProducer`
 picks one. It was checked with a dev node with 8 leaf shards, a farmer in a container without IPv6 needs `--listen-on`. It stays as it is until intermediate shards
 need it, so that the abstraction has two users. Steps 1 to 4 need no more decisions.
