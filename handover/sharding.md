@@ -147,13 +147,9 @@ Going back to a lower best block is then only needed for shards, and comes with 
 
 ### Other things that break with more than one chain
 
-- **Slot worker:** farmers get the solution range of leaf shards (`to_leaf_shard()` in `ab-node-rpc-server`), but
-  `claim_slot()` in `ab-client-block-authoring` uses the first solution for the beacon chain without checking its range.
-  With one leaf shard in total both ranges are the same. The node can't check it either: the solution distance needs the
-  farm commitments root, which is recomputed from the seal. The farmer could send it with the solution.
-- **Sealing:** `BlockSignatureSenders` in `ab-node-rpc-server` only holds senders of one pre-seal hash, and
-  `CachingProxyNodeClient` of the farmer forwards block sealing notifications through a `watch` channel, which only
-  keeps the last one. Blocks of several chains can only be sealed one after another.
+- **Slot worker:** `claim_slot()` skips a slot if the best beacon chain block is at that slot or later, which would also
+  stop shard blocks for it, and collects checkpoints for the beacon chain block body. Both belong in the beacon chain
+  block producer.
 - **References to the genesis block:** `previous_super_segment_header()` returns `None` for block 1, the beacon chain
   handles this case separately. A shard block that references beacon chain block 0 would hit it.
 - **Headers of included blocks** are not in memory once the beacon chain block is written, only `shard_segment_roots`
@@ -192,7 +188,6 @@ doesn't include it. So balances of farmers must not be there.
 Production comes before inclusion, unlike in [client database](client-database.md#what-to-work-on-next). Intermediate
 shard blocks don't depend on being included, while inclusion without real blocks could only be tested with made-up ones.
 
-Steps 1 and 2 are merged, step 1 without the import flow. Step 3 is on `claude/solutions-for-several-chains`: the
-farmer sends its farm commitments root with each solution, the slot worker passes on all solutions, and `BlockProducer`
-picks one. It was checked with a dev node with 8 leaf shards, a farmer in a container without IPv6 needs `--listen-on`. It stays as it is until intermediate shards
-need it, so that the abstraction has two users. Steps 1 to 4 need no more decisions.
+Steps 1 to 3 are merged. The import flow was left out of step 1 until intermediate shards need it, so that the
+abstraction has two users. Step 4 is on `claude/delay-retarget`. To run a farmer in a container without IPv6, add
+`--listen-on /ip4/127.0.0.1/tcp/0`.
