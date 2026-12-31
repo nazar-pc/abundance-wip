@@ -27,6 +27,8 @@ By the maintainer on 2026-12-30:
   and child shards agree.
 - **The slot worker doesn't choose between shards** (2026-12-31). A composite `BlockProducer` will contain producers for
   different kinds of shards and decide which ones to use for the solutions of a slot.
+  Each producer gets all solutions (`Arc<[FarmerSolution]>`) and picks one it can use. `seal_block` is `AsyncFnOnce`, it
+  has to become callable several times for this.
 - **Inclusion of shard blocks** in the beacon chain waits for a small delay, possibly in slots, so that short forks of
   shards mostly stay out of it. Details are postponed together with the light client.
 
