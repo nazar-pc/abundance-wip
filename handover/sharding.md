@@ -53,6 +53,16 @@ delays and no attacker:
 delay, requiring at least 2 newer blocks invalidates 0.03% to 0.2% of honest shard blocks. The other scripts give all
 nodes the same delay, which underestimates how often blocks are replaced by chance.
 
+**Proposed, waiting for an answer:** producers reference depth 3 instead of 2, and depths 2 to 8 are allowed. Shard blocks
+that become invalid for any reason (`reference_limits.py`), with 1 s to 3 s of mean delay:
+
+| Producers reference | Allowed | Without attacker | With attacker |
+|---------------------|---------|------------------|---------------|
+| 2                   | 2 to 6  | 0.03 to 0.34%    | 1.0 to 1.3%   |
+| 3                   | 3 to 6  | 0.03 to 0.23%    | 2.2 to 2.3%   |
+| 3                   | 3 to 8  | 0.03 to 0.23%    | 0.4 to 0.5%   |
+| 3                   | 2 to 8  | up to 0.01%      | 0.4 to 0.5%   |
+
 What was considered and dropped:
 
 - **The newest beacon chain block at least 90 slots older**, with an `entropy_injection_delay` of 94 slots. The
