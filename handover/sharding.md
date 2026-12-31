@@ -117,6 +117,30 @@ always has the block number of the previous one plus one.
 It is needed on a single node without networking too. Every database instance loses its newest blocks on a restart
 independently of the others, so a shard can come back with references to beacon chain blocks that don't exist anymore.
 
+**Proposed, not decided** (2026-12-31), step 4 of the order below:
+
+- `BlockDetails` gets the total weight of the chain up to the block, like `mmr_with_block`. Block import computes it from
+  the parent's. The database can't: a shard header has no solution range, only the beacon chain block it references has
+  one. Only differences matter, so a chain that starts from Snap sync can start at zero. It is stored with the block.
+- `BlockTree` keeps its block offsets, counted from the highest block of any fork. The best block becomes a separate
+  position at or below it. Fork offset 0 is only canonical up to the best block, so the shortcuts in `ancestor_block()`
+  have to check for that.
+- Confirmation follows the highest block of any accepted fork and never goes back. The archiver needs it: it archives
+  block `n - block_confirmation_depth` before block `n` of any fork is imported, blocks after `n` can't be verified
+  without it, and it can't revert. A new highest block that is not on the best chain and split from it below the block
+  it would confirm is rejected.
+- The archiver has to archive a range when it starts again. After a restart the best block can be lower than the highest
+  block, and it only expects to be one block behind (`SegmentArchiverTaskError::BlockGap`).
+- After replay, the best block is the heaviest one, and the highest block number that it recorded when it was written
+  decides which blocks are final.
+- Removing shard blocks whose referenced beacon chain block was replaced comes with import of shard blocks, its only
+  user. Such blocks can be imported again after another reorg, so replay has to accept a block that was written twice
+  (`InvalidStorageItemError::BlockAlreadyKnown` today).
+
+A lighter branch is rarely longer: only blocks after a retarget differ in weight, and the retarget interval is mostly
+shared. In expectation it is at most 1 block with the current constants and 30% of space on the lighter branch
+(`simulations/lighter_branch.py`).
+
 ### Other things that break with more than one chain
 
 - **Slot worker:** farmers get the solution range of leaf shards (`to_leaf_shard()` in `ab-node-rpc-server`), but
