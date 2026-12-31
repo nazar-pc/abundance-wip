@@ -117,30 +117,26 @@ always has the block number of the previous one plus one.
 It is needed on a single node without networking too. Every database instance loses its newest blocks on a restart
 independently of the others, so a shard can come back with references to beacon chain blocks that don't exist anymore.
 
-**Proposed, not decided** (2026-12-31), step 4 of the order below:
+With the fork choice by total weight, the best block could also be lower than the highest one without any reference
+being replaced. That needs a lot in the database: stored weights, a best block separate from the highest one, and
+confirmation by the highest block. **Proposed instead** (2026-12-31, idea of the maintainer, details not decided): shift
+the source of retargets by the confirmation depth. Forks then share it, blocks with the same block number have the same
+solution range on all of them, and the longest chain is the heaviest one.
 
-- `BlockDetails` gets the total weight of the chain up to the block, like `mmr_with_block`. Block import computes it from
-  the parent's. The database can't: a shard header has no solution range, only the beacon chain block it references has
-  one. Only differences matter, so a chain that starts from Snap sync can start at zero. It is stored with the block.
-- `BlockTree` keeps its block offsets, counted from the highest block of any fork. The best block becomes a separate
-  position at or below it. Fork offset 0 is only canonical up to the best block, so the shortcuts in `ancestor_block()`
-  have to check for that.
-- Confirmation follows the highest block of any accepted fork and never goes back. The archiver needs it: it archives
-  block `n - block_confirmation_depth` before block `n` of any fork is imported, blocks after `n` can't be verified
-  without it, and it can't revert. A new highest block that is not on the best chain and split from it below the block
-  it would confirm is rejected.
-- The archiver has to archive a range when it starts again. After a restart the best block can be lower than the highest
-  block, and it only expects to be one block behind (`SegmentArchiverTaskError::BlockGap`).
-- After replay, the best block is the heaviest one, and the highest block number that it recorded when it was written
-  decides which blocks are final.
-- Removing shard blocks whose referenced beacon chain block was replaced comes with import of shard blocks, its only
-  user. Such blocks can be imported again after another reorg, so replay has to accept a block that was written twice
-  (`InvalidStorageItemError::BlockAlreadyKnown` today).
+- At block `n`, measure the interval before the last one: `next_solution_range` is the solution range of block
+  `n - retarget_interval`, adjusted by the slots from block `n - 2 * retarget_interval` to `n - retarget_interval`. This
+  needs `retarget_interval >= block_confirmation_depth`, so 200 blocks and not 180.
+- Adjusting the current solution range by a delayed measurement corrects twice for the same change. With 200 blocks of
+  delay and an interval of 180, block times then swing between about 6 and 28 slots and don't settle
+  (`simulations/retarget.py`).
+- The cost is that the solution range reacts one interval later. The growth by a factor of 4 for each retarget at launch
+  takes twice as long too.
+- Forks of a shard can still have different solution ranges for a few blocks around a retarget, since their blocks can
+  reference beacon chain blocks on both sides of it. Following the longest chain is fine there: nobody but the beacon
+  chain sets the solution range, so a fork can't make its own blocks cheaper.
+- A node that syncs from scratch may see forks deeper than the confirmation depth, there weight still matters.
 
-A branch with less space normally has fewer blocks too, so it takes chance for a lighter branch to be longer. With the
-current `block_confirmation_depth` of 20 and 30% of space on the lighter branch, equal weight is at most 1 block apart
-in length (`simulations/lighter_branch.py`). This doesn't cover the planned depth of 200, where a fork can contain a
-whole retarget interval (180 blocks) and the difference can be larger.
+Going back to a lower best block is then only needed for shards, and comes with import of shard blocks.
 
 ### Other things that break with more than one chain
 
