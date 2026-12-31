@@ -30,8 +30,7 @@ By the maintainer on 2026-12-30:
 
 ## References to the beacon chain
 
-The rule, its reasons and the numbers are in the book on `claude/shard-block-references`, on top of
-`claude/fork-choice-in-book` (PR 1082). The names `min_beacon_chain_reference_depth` and
+The rule, its reasons and the numbers are in the book (PRs 1082 and 1083). The names `min_beacon_chain_reference_depth` and
 `max_beacon_chain_reference_depth` are not in `ConsensusConstants` yet, they come with verification of shard blocks.
 
 **Proof-of-Time:** an injection block can be between the referenced block and the shard block, so the referenced block
@@ -161,5 +160,5 @@ doesn't include it. So balances of farmers must not be there.
 Production comes before inclusion, unlike in [client database](client-database.md#what-to-work-on-next). Intermediate
 shard blocks don't depend on being included, while inclusion without real blocks could only be tested with made-up ones.
 
-Step 1 is merged, without the import flow. It stays as it is until intermediate shards
+Step 1 is merged, without the import flow. Step 2 is on `claude/whole-block-verification-tests`. It stays as it is until intermediate shards
 need it, so that the abstraction has two users. Steps 1 to 4 need no more decisions.
