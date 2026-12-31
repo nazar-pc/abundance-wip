@@ -15,9 +15,9 @@ By the maintainer on 2026-12-30:
 - **All references of a shard chain are on one beacon chain.** A fork of the beacon chain forks its shards too. Shards
   don't wait for confirmation of the beacon chain blocks they reference.
 - **References to the beacon chain:** from 2 to 6 beacon chain blocks with a slot below the one of the shard block must
-  come after the referenced block. **A replacement is proposed**, see [below](#references-to-the-beacon-chain).
-- **One canonical Proof-of-Time chain for shards** (2026-12-31): parameters have to rule out by design that a shard block
-  depends on entropy that its referenced block doesn't know, rather than with exceptions.
+  come after the referenced block, see [below](#references-to-the-beacon-chain).
+- **`entropy_injection_delay` stays at 15 slots** (2026-12-31). It limits the lead of a private timekeeper and with it
+  several attacks.
 - **No buffering of blocks that may be invalid.** A shard block that arrives before a beacon chain block or
   Proof-of-Time outputs that it depends on isn't kept. Getting it again is up to the sync layer.
 - **The first block of a shard** is computed by every node from the shard index and the beacon chain block that created
@@ -34,30 +34,18 @@ The rule with 2 to 6 blocks is in the book on `claude/shard-block-references`, w
 too repetitive and asked for a different wording. A reworked version is not pushed, it waits for the decision below.
 Fork choice and the first block of a shard moved to `claude/fork-choice-in-book`.
 
-The problem with 2 to 6 blocks is entropy injection. The entropy of an injection block takes effect
-`entropy_injection_delay` slots after it. If the referenced block is before the injection block and the shard block after
-that slot, the referenced block leads to other Proof-of-Time outputs than the beacon chain has. No delay rules this out,
-because the time between blocks has no limit. Counting some blocks before the delay starts doesn't change anything, then
-the last one of them decides the slot.
-
-**Proposed:** a shard block at slot `s` references the newest beacon chain block with a slot of at most `s - 90`, and
-`entropy_injection_delay` grows from 15 to 94 slots, 90 plus `block_authoring_delay`. Then every injection block whose
-entropy matters is the referenced block or before it. Simulated shares of shard blocks that become invalid, with an
-attacker as described below:
-
-| Reference                         | Without attacker | With attacker |
-|-----------------------------------|------------------|---------------|
-| 2 to 6 blocks                     | 0.002%           | 1.3 to 1.9%   |
-| Newest at least 60 slots older    | about 0.01%      | 3.8 to 4.2%   |
-| Newest at least 90 slots older    | 0.002% or less   | 1.4 to 1.6%   |
-| Newest at least 120 slots older   | 0.001% or less   | 0.5 to 0.6%   |
-
-120 slots don't fit: the delay has to stay below `entropy_injection_interval` (100). The delay of 94 slots also makes
-Proof-of-Time reorgs of the beacon chain rarer (about 1% of injections with 15 slots, less than 0.01% with 94). The cost
-is that a private timekeeper keeps a lead of up to 89 slots after an injection rather than 10.
+**Proof-of-Time:** an injection block can be between the referenced block and the shard block, so the referenced block
+alone doesn't always decide the Proof-of-Time outputs. Proposed: shards use the Proof-of-Time chain of the beacon chain,
+so the outputs are compared with it rather than derived from the referenced block. If the inclusion rule for child
+blocks requires a lower slot than that of the parent block, the parent always knows these outputs.
 
 What was considered and dropped:
 
+- **The newest beacon chain block at least 90 slots older**, with an `entropy_injection_delay` of 94 slots. The
+  referenced block then always decides Proof-of-Time, and about as many shard blocks are lost (`reference_age.py`,
+  `injection_delay.py`). But a private timekeeper keeps a lead of up to 89 slots after an injection rather than 10.
+- **Starting the injection delay some blocks after the injection block:** changes nothing, the last one of these blocks
+  decides the slot then.
 - **A limit in slots:** it has to be long enough for natural gaps between beacon chain blocks (about 200 slots), and
   then it is too long otherwise.
 - **Requiring exactly the newest beacon chain block that is at least 11 slots old:** an attacker with 30% of the space
@@ -67,7 +55,7 @@ What was considered and dropped:
   their blocks (`reference_policies.py`).
 
 The scripts are in [simulations](simulations). `reference_distance.py` has the numbers for 2 to 6 blocks,
-`reference_age.py` and `injection_delay.py` the ones for the proposal, `reference_rules.py` compares other rules.
+`reference_rules.py` compares other rules.
 
 ## Findings
 
