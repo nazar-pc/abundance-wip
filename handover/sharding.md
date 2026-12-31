@@ -14,8 +14,8 @@ By the maintainer on 2026-12-30:
   fixed, see [below](#a-segment-of-an-abandoned-shard-block-gets-confirmed).
 - **All references of a shard chain are on one beacon chain.** A fork of the beacon chain forks its shards too. Shards
   don't wait for confirmation of the beacon chain blocks they reference.
-- **References to the beacon chain:** from 2 to 6 beacon chain blocks with a slot below the one of the shard block must
-  come after the referenced block, see [below](#references-to-the-beacon-chain).
+- **References to the beacon chain:** from 2 to 8 beacon chain blocks with a slot below the one of the shard block must
+  come after the referenced block. Producers reference the one with 3. See [below](#references-to-the-beacon-chain).
 - **`entropy_injection_delay` stays at 15 slots** (2026-12-31). It limits the lead of a private timekeeper and with it
   several attacks.
 - **No buffering of blocks that may be invalid.** A shard block that arrives before a beacon chain block or
@@ -50,10 +50,11 @@ delays and no attacker:
 | 2 s        | 3.0%     | 1.9%                                |
 
 `reference_distance.py` uses the same network with an attacker and has the numbers of the book. With 1 s to 3 s of mean
-delay, requiring at least 2 newer blocks invalidates 0.03% to 0.2% of honest shard blocks. The other scripts give all
+delay, requiring exactly the depth that producers reference as the minimum invalidates 0.03% to 0.2% of honest
+shard blocks. The other scripts give all
 nodes the same delay, which underestimates how often blocks are replaced by chance.
 
-**Proposed, waiting for an answer:** producers reference depth 3 instead of 2, and depths 2 to 8 are allowed. Shard blocks
+Producers reference depth 3 while 2 to 8 are allowed, because the depth can change in both directions later. Shard blocks
 that become invalid for any reason (`reference_limits.py`), with 1 s to 3 s of mean delay:
 
 | Producers reference | Allowed | Without attacker | With attacker |
