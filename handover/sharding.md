@@ -137,9 +137,10 @@ independently of the others, so a shard can come back with references to beacon 
   user. Such blocks can be imported again after another reorg, so replay has to accept a block that was written twice
   (`InvalidStorageItemError::BlockAlreadyKnown` today).
 
-A lighter branch is rarely longer: only blocks after a retarget differ in weight, and the retarget interval is mostly
-shared. In expectation it is at most 1 block with the current constants and 30% of space on the lighter branch
-(`simulations/lighter_branch.py`).
+A branch with less space normally has fewer blocks too, so it takes chance for a lighter branch to be longer. With the
+current `block_confirmation_depth` of 20 and 30% of space on the lighter branch, equal weight is at most 1 block apart
+in length (`simulations/lighter_branch.py`). This doesn't cover the planned depth of 200, where a fork can contain a
+whole retarget interval (180 blocks) and the difference can be larger.
 
 ### Other things that break with more than one chain
 
