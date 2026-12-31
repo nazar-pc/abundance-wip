@@ -155,8 +155,6 @@ Going back to a lower best block is then only needed for shards, and comes with 
 - **Slot worker:** `claim_slot()` skips a slot if the best beacon chain block is at that slot or later, which would also
   stop shard blocks for it, and collects checkpoints for the beacon chain block body. Both belong in the beacon chain
   block producer.
-- **References to the genesis block:** `previous_super_segment_header()` returns `None` for block 1, the beacon chain
-  handles this case separately. A shard block that references beacon chain block 0 would hit it.
 - **Headers of included blocks** are not in memory once the beacon chain block is written, only `shard_segment_roots`
   are. A small record for each included block can be kept next to them in `BeaconChainBlockDetails`.
 - **State root of native contracts:** `Contract::code()` contains the file, line and column of the contract, and
@@ -190,7 +188,8 @@ doesn't include it. So balances of farmers must not be there.
    super segments.
 9. Shard assignment, rotations and limits in the node, then networking and sync.
 
-**Proposed, not decided** (2026-12-31), step 5 in parts that are reviewed one by one:
+**Decided** (2026-12-31), step 5 in parts that are reviewed one by one, the first one is on
+`claude/intermediate-shard-verification`, on top of `claude/delay-retarget`:
 
 1. Verification: block 0, the reference rule and `IntermediateShardBlockVerification`, with whole sealed blocks in tests.
    Proof-of-Time outputs are compared with `PotVerifier::try_is_output_valid()`, which never computes anything. Its
@@ -214,7 +213,8 @@ depth is at least 2. The latter also helps after beacon chain reorgs.
 A shard block that is already confirmed on its shard can still become invalid in a very deep beacon chain reorg. The
 shard can't continue then and has to be synced again, like a chain that followed an abandoned fork for too long.
 Shards and the beacon chain have about the same pace, so this takes a beacon chain reorg of nearly
-`block_confirmation_depth` blocks, or a shard that was much faster than the beacon chain.
+`block_confirmation_depth` blocks, or a shard that was much faster than the beacon chain. **Decided** to only leave a
+`TODO` for it (in part 2 or 3), a similar recovery mechanism will probably be needed for other cases too.
 
 Production comes before inclusion, unlike in [client database](client-database.md#what-to-work-on-next). Intermediate
 shard blocks don't depend on being included, while inclusion without real blocks could only be tested with made-up ones.
