@@ -22,13 +22,15 @@ By the maintainer on 2026-12-30:
   Proof-of-Time outputs that it depends on isn't kept. Getting it again is up to the sync layer.
 - **The first block of a shard** is computed by every node from the shard index and the beacon chain block that created
   the shard, the genesis block for the initial shards. How shards are added later is open.
-- **Fork choice** (2026-12-31): nodes that follow a chain follow the longest one, the one seen first if several have the
-  same length. Retargets measure the retarget interval before the last one, which is confirmed. So blocks with the same
-  block number have the same weight on all forks a node of the beacon chain accepts.
-- **Child shards are compared by total weight on the parent** (2026-12-31), with `BlockWeight`. A shard block gets its
-  solution range from the beacon chain block it references, so blocks with the same block number can have different
-  ranges on forks that reach it at different times. Around a retarget, nodes of a shard and its parent can briefly
-  prefer different forks, **not discussed** yet.
+- **Fork choice** (2026-12-31): the heaviest chain on all chains, the one seen first if several have the same weight.
+  Retargets measure the retarget interval before the last one, which is confirmed. So on forks that a node accepts,
+  blocks with the same block number have the same weight, and the database can follow the longest chain. This is a
+  consequence of the design and not a rule of its own.
+- **A parent shard has to compare the weight of chains of its child shards** (2026-12-31), with `BlockWeight`.
+  `shard_confirmation_depth` is much larger than `block_confirmation_depth`, so forks there can contain retargets.
+- Shard blocks take the solution range from the beacon chain block they reference, so blocks with the same block number
+  can still differ in weight if they reference both sides of a retarget. Only a few blocks are affected, **not
+  discussed**.
 - **The slot worker doesn't choose between shards** (2026-12-31). A composite `BlockProducer` will contain producers for
   different kinds of shards and decide which ones to use for the solutions of a slot.
   Each producer gets all solutions (`Arc<[FarmerSolution]>`) and picks one it can use. `seal_block` is `AsyncFnOnce`, it
