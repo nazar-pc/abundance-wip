@@ -30,7 +30,10 @@ By the maintainer on 2026-12-30:
   `shard_confirmation_depth` is much larger than `block_confirmation_depth`, so forks there can contain retargets.
 - Shard blocks take the solution range from the beacon chain block they reference, so blocks with the same block number
   can still differ in weight if they reference both sides of a retarget. **Decided** (2026-12-31) not to handle it, it
-  only matters when forks are almost equally heavy.
+  only matters when forks are almost equally heavy. Shifting retargets by the maximum reference depth doesn't help, forks
+  can be on both sides of any beacon chain block. Taking the range from the beacon chain block that the shard's own
+  confirmed ancestor references would, but was rejected: ranges of shards and the beacon chain would no longer be nested,
+  and parents would need the header of that ancestor to check a child shard's block header.
 - **The slot worker doesn't choose between shards** (2026-12-31). A composite `BlockProducer` will contain producers for
   different kinds of shards and decide which ones to use for the solutions of a slot.
   Each producer gets all solutions (`Arc<[FarmerSolution]>`) and picks one it can use. `seal_block` is `AsyncFnOnce`, it
