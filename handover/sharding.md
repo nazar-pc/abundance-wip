@@ -206,8 +206,15 @@ Block 0 has the values of the beacon chain block that created the shard where it
 timestamp), references that block, and is like the genesis block of the beacon chain otherwise: the placeholder
 solution, a zero seal, an empty body, and a zero parent root and MMR root.
 
+It can't reference a block at depth 3 like other shard blocks. The genesis block has no earlier block, and blocks before
+one that adds a shard don't know the shard yet. So the first shard block needs 2 more beacon chain blocks, about 24 s.
+Producers reference the block at depth 3, or the one that the parent references if that is more recent, as long as its
+depth is at least 2. The latter also helps after beacon chain reorgs.
+
 A shard block that is already confirmed on its shard can still become invalid in a very deep beacon chain reorg. The
 shard can't continue then and has to be synced again, like a chain that followed an abandoned fork for too long.
+Shards and the beacon chain have about the same pace, so this takes a beacon chain reorg of nearly
+`block_confirmation_depth` blocks, or a shard that was much faster than the beacon chain.
 
 Production comes before inclusion, unlike in [client database](client-database.md#what-to-work-on-next). Intermediate
 shard blocks don't depend on being included, while inclusion without real blocks could only be tested with made-up ones.
