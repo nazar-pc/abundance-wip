@@ -30,12 +30,12 @@ By the maintainer on 2026-12-30:
 
 ## References to the beacon chain
 
-The rule with 2 to 6 blocks is in the book on `claude/shard-block-references`, which is outdated. The maintainer found it
-too repetitive and asked for a different wording. A reworked version is not pushed, it waits for the decision below.
-Fork choice and the first block of a shard moved to `claude/fork-choice-in-book`.
+The rule, its reasons and the numbers are in the book on `claude/shard-block-references`, on top of
+`claude/fork-choice-in-book` (PR 1082). The names `min_beacon_chain_reference_depth` and
+`max_beacon_chain_reference_depth` are not in `ConsensusConstants` yet, they come with verification of shard blocks.
 
 **Proof-of-Time:** an injection block can be between the referenced block and the shard block, so the referenced block
-alone doesn't always decide the Proof-of-Time outputs. Proposed: shards use the Proof-of-Time chain of the beacon chain,
+alone doesn't always decide the Proof-of-Time outputs. Decided (2026-12-31): shards use the Proof-of-Time chain of the beacon chain,
 so the outputs are compared with it rather than derived from the referenced block. If the inclusion rule for child
 blocks requires a lower slot than that of the parent block, the parent always knows these outputs.
 
@@ -49,8 +49,9 @@ delays and no attacker:
 | 1 s        | 1.3%     | 0.4%                                |
 | 2 s        | 3.0%     | 1.9%                                |
 
-The other scripts give all nodes the same delay, so the block at the earlier slot always wins there. With random delays,
-references at depth 2 are replaced in 0.03% of cases with 2 s and in 0.13% with 3 s, more than the other scripts say.
+`reference_distance.py` uses the same network with an attacker and has the numbers of the book. With 1 s to 3 s of mean
+delay, requiring at least 2 newer blocks invalidates 0.03% to 0.2% of honest shard blocks. The other scripts give all
+nodes the same delay, which underestimates how often blocks are replaced by chance.
 
 What was considered and dropped:
 
@@ -67,8 +68,7 @@ What was considered and dropped:
   chain block lowers its own share of shard blocks by about 3 points, but honest farms also lose 2 to 3 points more of
   their blocks (`reference_policies.py`).
 
-The scripts are in [simulations](simulations). `reference_distance.py` has the numbers for 2 to 6 blocks,
-`reference_rules.py` compares other rules.
+The scripts are in [simulations](simulations). `reference_rules.py` compares other rules.
 
 ## Findings
 
