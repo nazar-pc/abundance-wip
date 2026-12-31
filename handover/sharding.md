@@ -22,9 +22,13 @@ By the maintainer on 2026-12-30:
   Proof-of-Time outputs that it depends on isn't kept. Getting it again is up to the sync layer.
 - **The first block of a shard** is computed by every node from the shard index and the beacon chain block that created
   the shard, the genesis block for the initial shards. How shards are added later is open.
-- **Fork choice** (2026-12-31): the longest chain on all chains, the one seen first if several have the same length.
-  Retargets measure the retarget interval before the last one, which is confirmed. So blocks with the same block number
-  have the same weight on all forks a node accepts, and the longest chain is the heaviest one.
+- **Fork choice** (2026-12-31): nodes that follow a chain follow the longest one, the one seen first if several have the
+  same length. Retargets measure the retarget interval before the last one, which is confirmed. So blocks with the same
+  block number have the same weight on all forks a node of the beacon chain accepts.
+- **Child shards are compared by total weight on the parent** (2026-12-31), with `BlockWeight`. A shard block gets its
+  solution range from the beacon chain block it references, so blocks with the same block number can have different
+  ranges on forks that reach it at different times. Around a retarget, nodes of a shard and its parent can briefly
+  prefer different forks, **not discussed** yet.
 - **The slot worker doesn't choose between shards** (2026-12-31). A composite `BlockProducer` will contain producers for
   different kinds of shards and decide which ones to use for the solutions of a slot.
   Each producer gets all solutions (`Arc<[FarmerSolution]>`) and picks one it can use. `seal_block` is `AsyncFnOnce`, it
@@ -137,11 +141,7 @@ solution range on all of them, and the longest chain is the heaviest one.
   and forks wasting more wins when blocks are frequent. With space that changes all the time, block times stay in nearly
   the same bounds as today (`simulations/retarget_swings.py`). Recovery after a large loss of space takes twice as long:
   14 instead of 7 hours after losing 90%.
-- Forks of a shard can still have different solution ranges for a few blocks around a retarget, since their blocks can
-  reference beacon chain blocks on both sides of it. Following the longest chain is fine there: nobody but the beacon
-  chain sets the solution range, so a fork can't make its own blocks cheaper.
-- A node that syncs from scratch may see forks deeper than the confirmation depth, there weight still matters. Nothing
-  uses `BlockWeight` until then.
+- A node that syncs from scratch may see forks deeper than the confirmation depth, there weight still matters.
 
 Going back to a lower best block is then only needed for shards, and comes with import of shard blocks.
 
