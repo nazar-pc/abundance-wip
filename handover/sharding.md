@@ -15,22 +15,46 @@ By the maintainer on 2026-12-30:
 - **All references of a shard chain are on one beacon chain.** A fork of the beacon chain forks its shards too. Shards
   don't wait for confirmation of the beacon chain blocks they reference.
 - **References to the beacon chain:** from 2 to 6 beacon chain blocks with a slot below the one of the shard block must
-  come after the referenced block, see [below](#references-to-the-beacon-chain).
+  come after the referenced block. **A replacement is proposed**, see [below](#references-to-the-beacon-chain).
+- **One canonical Proof-of-Time chain for shards** (2026-12-31): parameters have to rule out by design that a shard block
+  depends on entropy that its referenced block doesn't know, rather than with exceptions.
 - **No buffering of blocks that may be invalid.** A shard block that arrives before a beacon chain block or
   Proof-of-Time outputs that it depends on isn't kept. Getting it again is up to the sync layer.
 - **The first block of a shard** is computed by every node from the shard index and the beacon chain block that created
   the shard, the genesis block for the initial shards. How shards are added later is open.
-- **Fork choice:** the heaviest chain by block weight on the beacon chain from the start, the longest chain seen first
-  on all shards.
+- **Fork choice** (2026-12-31): the chain with the highest total weight on all chains, the one seen first if several have
+  the same. All blocks between two retargets have the same weight, so this is the longest chain almost always, and parent
+  and child shards agree.
 - **Inclusion of shard blocks** in the beacon chain waits for a small delay, possibly in slots, so that short forks of
   shards mostly stay out of it. Details are postponed together with the light client.
 
 ## References to the beacon chain
 
-The rule, its reasons and the simulated numbers are in the book on `claude/shard-block-references`
-(`Consensus/Sharding/Shard_blocks.md` and `Consensus/Security.md`), together with the fork choice rule and where the
-first block of a shard comes from. The names `min_beacon_chain_reference_depth` and `max_beacon_chain_reference_depth`
-are not in `ConsensusConstants` yet, they come with verification of shard blocks.
+The rule with 2 to 6 blocks is in the book on `claude/shard-block-references`, which is outdated. The maintainer found it
+too repetitive and asked for a different wording. A reworked version is not pushed, it waits for the decision below.
+Fork choice and the first block of a shard moved to `claude/fork-choice-in-book`.
+
+The problem with 2 to 6 blocks is entropy injection. The entropy of an injection block takes effect
+`entropy_injection_delay` slots after it. If the referenced block is before the injection block and the shard block after
+that slot, the referenced block leads to other Proof-of-Time outputs than the beacon chain has. No delay rules this out,
+because the time between blocks has no limit. Counting some blocks before the delay starts doesn't change anything, then
+the last one of them decides the slot.
+
+**Proposed:** a shard block at slot `s` references the newest beacon chain block with a slot of at most `s - 90`, and
+`entropy_injection_delay` grows from 15 to 94 slots, 90 plus `block_authoring_delay`. Then every injection block whose
+entropy matters is the referenced block or before it. Simulated shares of shard blocks that become invalid, with an
+attacker as described below:
+
+| Reference                         | Without attacker | With attacker |
+|-----------------------------------|------------------|---------------|
+| 2 to 6 blocks                     | 0.002%           | 1.3 to 1.9%   |
+| Newest at least 60 slots older    | about 0.01%      | 3.8 to 4.2%   |
+| Newest at least 90 slots older    | 0.002% or less   | 1.4 to 1.6%   |
+| Newest at least 120 slots older   | 0.001% or less   | 0.5 to 0.6%   |
+
+120 slots don't fit: the delay has to stay below `entropy_injection_interval` (100). The delay of 94 slots also makes
+Proof-of-Time reorgs of the beacon chain rarer (about 1% of injections with 15 slots, less than 0.01% with 94). The cost
+is that a private timekeeper keeps a lead of up to 89 slots after an injection rather than 10.
 
 What was considered and dropped:
 
@@ -42,8 +66,8 @@ What was considered and dropped:
   chain block lowers its own share of shard blocks by about 3 points, but honest farms also lose 2 to 3 points more of
   their blocks (`reference_policies.py`).
 
-The scripts are in [simulations](simulations). `reference_distance.py` is the source of the numbers in the book,
-`reference_rules.py` compares other rules.
+The scripts are in [simulations](simulations). `reference_distance.py` has the numbers for 2 to 6 blocks,
+`reference_age.py` and `injection_delay.py` the ones for the proposal, `reference_rules.py` compares other rules.
 
 ## Findings
 
@@ -125,5 +149,5 @@ doesn't include it. So balances of farmers must not be there.
 Production comes before inclusion, unlike in [client database](client-database.md#what-to-work-on-next). Intermediate
 shard blocks don't depend on being included, while inclusion without real blocks could only be tested with made-up ones.
 
-Step 1 is on `claude/shared-shard-block-logic`, without the import flow. It stays as it is until intermediate shards
+Step 1 is merged, without the import flow. It stays as it is until intermediate shards
 need it, so that the abstraction has two users. Steps 1 to 4 need no more decisions.
