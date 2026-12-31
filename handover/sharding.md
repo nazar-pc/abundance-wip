@@ -25,6 +25,8 @@ By the maintainer on 2026-12-30:
 - **Fork choice** (2026-12-31): the chain with the highest total weight on all chains, the one seen first if several have
   the same. All blocks between two retargets have the same weight, so this is the longest chain almost always, and parent
   and child shards agree.
+- **The slot worker doesn't choose between shards** (2026-12-31). A composite `BlockProducer` will contain producers for
+  different kinds of shards and decide which ones to use for the solutions of a slot.
 - **Inclusion of shard blocks** in the beacon chain waits for a small delay, possibly in slots, so that short forks of
   shards mostly stay out of it. Details are postponed together with the light client.
 
@@ -161,6 +163,6 @@ Production comes before inclusion, unlike in [client database](client-database.m
 shard blocks don't depend on being included, while inclusion without real blocks could only be tested with made-up ones.
 
 Step 1 is merged, without the import flow. Step 2 is on `claude/whole-block-verification-tests`. Step 3 is on `claude/solutions-for-several-chains`: the
-farmer sends its farm commitments root with each solution, and the slot worker only uses solutions that qualify for the
-beacon chain. It was checked with a dev node with 8 leaf shards, a farmer in a container without IPv6 needs `--listen-on`. It stays as it is until intermediate shards
+farmer sends its farm commitments root with each solution, the slot worker passes on all solutions, and `BlockProducer`
+picks one. It was checked with a dev node with 8 leaf shards, a farmer in a container without IPv6 needs `--listen-on`. It stays as it is until intermediate shards
 need it, so that the abstraction has two users. Steps 1 to 4 need no more decisions.
