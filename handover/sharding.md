@@ -160,5 +160,7 @@ doesn't include it. So balances of farmers must not be there.
 Production comes before inclusion, unlike in [client database](client-database.md#what-to-work-on-next). Intermediate
 shard blocks don't depend on being included, while inclusion without real blocks could only be tested with made-up ones.
 
-Step 1 is merged, without the import flow. Step 2 is on `claude/whole-block-verification-tests`. It stays as it is until intermediate shards
+Step 1 is merged, without the import flow. Step 2 is on `claude/whole-block-verification-tests`. Step 3 is on `claude/solutions-for-several-chains`: the
+farmer sends its farm commitments root with each solution, and the slot worker only uses solutions that qualify for the
+beacon chain. It was checked with a dev node with 8 leaf shards, a farmer in a container without IPv6 needs `--listen-on`. It stays as it is until intermediate shards
 need it, so that the abstraction has two users. Steps 1 to 4 need no more decisions.
