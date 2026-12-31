@@ -29,8 +29,8 @@ By the maintainer on 2026-12-30:
 - **A parent shard has to compare the weight of chains of its child shards** (2026-12-31), with `BlockWeight`.
   `shard_confirmation_depth` is much larger than `block_confirmation_depth`, so forks there can contain retargets.
 - Shard blocks take the solution range from the beacon chain block they reference, so blocks with the same block number
-  can still differ in weight if they reference both sides of a retarget. Only a few blocks are affected, **not
-  discussed**.
+  can still differ in weight if they reference both sides of a retarget. **Decided** (2026-12-31) not to handle it, it
+  only matters when forks are almost equally heavy.
 - **The slot worker doesn't choose between shards** (2026-12-31). A composite `BlockProducer` will contain producers for
   different kinds of shards and decide which ones to use for the solutions of a slot.
   Each producer gets all solutions (`Arc<[FarmerSolution]>`) and picks one it can use. `seal_block` is `AsyncFnOnce`, it
