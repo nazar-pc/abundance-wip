@@ -39,6 +39,19 @@ alone doesn't always decide the Proof-of-Time outputs. Proposed: shards use the 
 so the outputs are compared with it rather than derived from the referenced block. If the inclusion rule for child
 blocks requires a lower slot than that of the parent block, the parent always knows these outputs.
 
+Proof-of-Time only changes if an injection block is replaced by one at another slot, after its entropy took effect. A
+block at the same slot injects the same entropy at the same slot. `honest_network.py` simulates 24 nodes with random
+delays and no attacker:
+
+| Mean delay | Replaced | Replaced by a block at another slot |
+|------------|----------|-------------------------------------|
+| 0.5 s      | 0.8%     | 0%                                  |
+| 1 s        | 1.3%     | 0.4%                                |
+| 2 s        | 3.0%     | 1.9%                                |
+
+The other scripts give all nodes the same delay, so the block at the earlier slot always wins there. With random delays,
+references at depth 2 are replaced in 0.03% of cases with 2 s and in 0.13% with 3 s, more than the other scripts say.
+
 What was considered and dropped:
 
 - **The newest beacon chain block at least 90 slots older**, with an `entropy_injection_delay` of 94 slots. The
