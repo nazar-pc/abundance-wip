@@ -190,6 +190,25 @@ doesn't include it. So balances of farmers must not be there.
    super segments.
 9. Shard assignment, rotations and limits in the node, then networking and sync.
 
+**Proposed, not decided** (2026-12-31), step 5 in parts that are reviewed one by one:
+
+1. Verification: block 0, the reference rule and `IntermediateShardBlockVerification`, with whole sealed blocks in tests.
+   Proof-of-Time outputs are compared with `PotVerifier::try_is_output_valid()`, which never computes anything. Its
+   cache is empty after a restart, then the checkpoints come from stored beacon chain block bodies.
+2. Database: discard a block with its descendants, the longest remaining chain becomes the best one. The number up to
+   which blocks are confirmed must not decrease. A discarded block can be imported again after another reorg, so replay
+   has to accept a block that was written twice (`InvalidStorageItemError::BlockAlreadyKnown` today).
+3. Import: the flow that both kinds of blocks share, and checking shard blocks again when the best beacon chain block
+   changes and when a shard is opened. A beacon chain reorg during the import of a shard block must not be missed.
+4. Block builder, block producer and the composite `BlockProducer`.
+
+Block 0 has the values of the beacon chain block that created the shard where it has them (slot, Proof-of-Time outputs,
+timestamp), references that block, and is like the genesis block of the beacon chain otherwise: the placeholder
+solution, a zero seal, an empty body, and a zero parent root and MMR root.
+
+A shard block that is already confirmed on its shard can still become invalid in a very deep beacon chain reorg. The
+shard can't continue then and has to be synced again, like a chain that followed an abandoned fork for too long.
+
 Production comes before inclusion, unlike in [client database](client-database.md#what-to-work-on-next). Intermediate
 shard blocks don't depend on being included, while inclusion without real blocks could only be tested with made-up ones.
 
