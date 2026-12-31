@@ -131,6 +131,11 @@ solution range on all of them, and the longest chain is the heaviest one.
   (`simulations/retarget.py`).
 - The cost is that the solution range reacts one interval later. The growth by a factor of 4 for each retarget at launch
   takes twice as long too.
+- The rule has no feedback: the measured range times its slots only depends on the space during that interval, so the new
+  range doesn't depend on earlier ranges and swings can't amplify. The exceptions are small: the limit of a factor of 4,
+  and forks wasting more wins when blocks are frequent. With space that changes all the time, block times stay in nearly
+  the same bounds as today (`simulations/retarget_swings.py`). Recovery after a large loss of space takes twice as long:
+  14 instead of 7 hours after losing 90%.
 - Forks of a shard can still have different solution ranges for a few blocks around a retarget, since their blocks can
   reference beacon chain blocks on both sides of it. Following the longest chain is fine there: nobody but the beacon
   chain sets the solution range, so a fork can't make its own blocks cheaper.
