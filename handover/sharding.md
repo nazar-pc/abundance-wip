@@ -198,8 +198,11 @@ doesn't include it. So balances of farmers must not be there.
 `claude/intermediate-shard-verification`:
 
 1. Verification: block 0, the reference rule and `IntermediateShardBlockVerification`, with whole sealed blocks in tests.
-   Proof-of-Time outputs are compared with `PotVerifier::try_is_output_valid()`, which never computes anything. Its
-   cache is empty after a restart, then the checkpoints come from stored beacon chain block bodies.
+   **Decided** (2027-01-01): Proof-of-Time outputs up to the future slot of a shard block have to be verified before its
+   verification starts, which sync has to take care of, for example by requesting missing checkpoints from the node that
+   sent the block. Verification never computes them: `UnknownProofOfTime` means that they were missing and to try again,
+   `InvalidProofOfTime` that the block is invalid. After a restart, the outputs have to be loaded from stored beacon chain
+   block bodies. Without checkpoints, a slot can only be checked from both ends if its seed and output are both known.
 2. Database: discard a block with its descendants, the longest remaining chain becomes the best one. The number up to
    which blocks are confirmed must not decrease. A discarded block can be imported again after another reorg, so replay
    has to accept a block that was written twice (`InvalidStorageItemError::BlockAlreadyKnown` today).
