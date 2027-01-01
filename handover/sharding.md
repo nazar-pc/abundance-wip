@@ -155,6 +155,11 @@ Going back to a lower best block is then only needed for shards, and comes with 
 - **Slot worker:** `claim_slot()` skips a slot if the best beacon chain block is at that slot or later, which would also
   stop shard blocks for it, and collects checkpoints for the beacon chain block body. Both belong in the beacon chain
   block producer.
+- **Segments of leaf shards on intermediate shards:** `check_child_shard_segments()` can't be used there as is. It needs
+  the segments that earlier blocks of the same chain included, which the database only has for the beacon chain. And its
+  rules are about beacon chain blocks: after the shard confirmation window, it continues from super segments. An
+  intermediate shard isn't at the pace of the beacon chain, so a segment can leave the window before it is in a super
+  segment, and then the check rejects the next, valid one. Belongs to the light client of leaf shards.
 - **Headers of included blocks** are not in memory once the beacon chain block is written, only `shard_segment_roots`
   are. A small record for each included block can be kept next to them in `BeaconChainBlockDetails`.
 - **State root of native contracts:** `Contract::code()` contains the file, line and column of the contract, and
@@ -189,7 +194,7 @@ doesn't include it. So balances of farmers must not be there.
 9. Shard assignment, rotations and limits in the node, then networking and sync.
 
 **Decided** (2026-12-31), step 5 in parts that are reviewed one by one, the first one is on
-`claude/intermediate-shard-verification`, on top of `claude/delay-retarget`:
+`claude/intermediate-shard-verification`:
 
 1. Verification: block 0, the reference rule and `IntermediateShardBlockVerification`, with whole sealed blocks in tests.
    Proof-of-Time outputs are compared with `PotVerifier::try_is_output_valid()`, which never computes anything. Its
@@ -220,5 +225,5 @@ Production comes before inclusion, unlike in [client database](client-database.m
 shard blocks don't depend on being included, while inclusion without real blocks could only be tested with made-up ones.
 
 Steps 1 to 3 are merged. The import flow was left out of step 1 until intermediate shards need it, so that the
-abstraction has two users. Step 4 is on `claude/delay-retarget`. To run a farmer in a container without IPv6, add
+abstraction has two users. Step 4 is merged too. To run a farmer in a container without IPv6, add
 `--listen-on /ip4/127.0.0.1/tcp/0`.
