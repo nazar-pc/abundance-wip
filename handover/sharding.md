@@ -121,7 +121,7 @@ say that segments included earlier are gone. The format can't express that today
 
 If the beacon chain block that a shard block references is replaced, the shard continues from its last block with a
 valid reference, usually at a lower block number. `persist_block()` can't do that, a new best block always has the block
-number of the previous one plus one. `ChainInfoWrite::discard_block()` is for this, see part 2 of step 5 below.
+number of the previous one plus one. `ChainInfoWrite::set_best_block()` is for this, see part 2 of step 5 below.
 
 It is needed on a single node without networking too. Every database instance loses its newest blocks on a restart
 independently of the others, so a shard can come back with references to beacon chain blocks that don't exist anymore.
@@ -203,12 +203,13 @@ doesn't include it. So balances of farmers must not be there.
    sent the block. Verification never computes them: `UnknownProofOfTime` means that they were missing and to try again,
    `InvalidProofOfTime` that the block is invalid. After a restart, the outputs have to be loaded from stored beacon chain
    block bodies. Without checkpoints, a slot can only be checked from both ends if its seed and output are both known.
-2. Database: `ChainInfoWrite::discard_block()` on `claude/discard-blocks-in-database`, in review. It discards a block with
-   its descendants, the longest remaining chain becomes the best one.
-   - Final blocks stay final: limits for forks and discarding count from the highest best block there was.
-   - Discarding isn't recorded on disk. Discarded blocks that were written are back after opening a shard, so import has
-     to check blocks from the oldest one that isn't final on, and discard again.
-   - A block can be written twice. Replay keeps the first location, since descendants may be in front of the second one.
+2. Database: `ChainInfoWrite::set_best_block()` on `claude/discard-blocks-in-database`, in review. It makes a lower block
+   the best one, the blocks above it stay known as a fork.
+   - **Decided** (2027-01-01, idea of the maintainer): blocks that became invalid aren't removed. The first version did
+     that, and had to write them again once the beacon chain switched back, which complicated writes and replay.
+   - Final blocks stay final: limits for forks and confirmation count from the highest block.
+   - The next block that is higher than the best one becomes the best block, so it can be several block numbers higher.
+   - The lower best block isn't recorded on disk. After a restart, the longest chain is the best one again.
    - It was compared with a simple model in 1000 random runs with restarts, delayed writes and the minimum database size.
      That test isn't in the repository.
 3. Import: the flow that both kinds of blocks share, and checking shard blocks again when the best beacon chain block
@@ -218,9 +219,15 @@ doesn't include it. So balances of farmers must not be there.
    two checks right before it persists a block, holding a lock that handling a new best beacon chain block also takes.
    Then nothing has to be carried from concurrent to sequential verification, and no change can be missed.
    Expensive checks must stay in concurrent verification only, it exists so that blocks are verified in parallel.
-   The best block number of a shard can decrease, and the archiver doesn't expect that: it has to skip blocks that it
-   archived already, and has to start before invalid blocks are discarded after opening. Otherwise it may resume from an
-   older segment than the retained blocks allow for.
+   The database doesn't know which blocks are invalid, so import has to check that:
+   - When the best beacon chain block changes or a shard is opened, find the last valid block of the shard's best chain and
+     make it the best one.
+   - A block whose parent isn't the best block needs its ancestors checked too, down to the best chain. Verification
+     expects the reference of the parent to be valid, and an invalid parent may still be known. Blocks on top of the best
+     block don't need this.
+   - The best block number can decrease, and the archiver doesn't expect that: it has to skip blocks that it archived
+     already, and has to start before the best block is lowered after opening. Otherwise it may resume from an older
+     segment than the retained blocks allow for.
 4. Block builder, block producer and the composite `BlockProducer`.
 
 Block 0 has the values of the beacon chain block that created the shard where it has them (slot, Proof-of-Time outputs,

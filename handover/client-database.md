@@ -145,7 +145,7 @@ of the highest local segment indices of shards yet (`TODO` in `ab-client-databas
 
 The database confirms blocks of a shard after `block_confirmation_depth` blocks of that shard, the same number for every
 shard, and then rejects forks there. If shard blocks turn out to be invalid because the beacon chain block they
-reference was replaced, they can only be discarded above that depth (`ChainInfoWrite::discard_block()`). Deeper ones need
+reference was replaced, the shard can only go back to a block above that depth (`ChainInfoWrite::set_best_block()`). Deeper ones need
 a very deep beacon chain reorg, **decided** to only leave a `TODO` for that (see [sharding](sharding.md)).
 
 ### The minimum size grows with the maximum block size
