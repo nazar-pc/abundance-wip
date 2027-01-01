@@ -212,22 +212,20 @@ doesn't include it. So balances of farmers must not be there.
    - The lower best block isn't recorded on disk. After a restart, the longest chain is the best one again.
    - It was compared with a simple model in 1000 random runs with restarts, delayed writes and the minimum database size.
      That test isn't in the repository.
-3. Import: the flow that both kinds of blocks share, and checking shard blocks again when the best beacon chain block
-   changes and when a shard is opened. A beacon chain reorg during the import of a shard block must not be missed.
-   **Decided** (2027-01-01): only the reference and Proof-of-Time outputs depend on the best beacon chain, and both are cheap to
-   check. Everything else depends on the referenced block itself, so results stay valid. So block import repeats these
-   two checks right before it persists a block, holding a lock that handling a new best beacon chain block also takes.
-   Then nothing has to be carried from concurrent to sequential verification, and no change can be missed.
-   Expensive checks must stay in concurrent verification only, it exists so that blocks are verified in parallel.
-   The database doesn't know which blocks are invalid, so import has to check that:
-   - When the best beacon chain block changes or a shard is opened, find the last valid block of the shard's best chain and
-     make it the best one.
-   - A block whose parent isn't the best block needs its ancestors checked too, down to the best chain. Verification
-     expects the reference of the parent to be valid, and an invalid parent may still be known. Blocks on top of the best
-     block don't need this.
-   - The best block number can decrease, and the archiver doesn't expect that: it has to skip blocks that it archived
-     already, and has to start before the best block is lowered after opening. Otherwise it may resume from an older
-     segment than the retained blocks allow for.
+3. Import: `ChildShardBlockImport` on `claude/intermediate-shard-import`, built on top of the first two parts before they
+   were merged. It works for leaf shards too.
+   - **Decided** (2027-01-01): only the reference and Proof-of-Time outputs depend on the best beacon chain, and both are
+     cheap to check. Block import repeats these two checks right before it persists a block, holding a lock that
+     `update_best_block()` also takes, so no change of the beacon chain can be missed. Expensive checks must stay in
+     concurrent verification only, it exists so that blocks are verified in parallel.
+   - `update_best_block()` has to be called every time the best beacon chain block changes and when a shard is opened. It
+     goes back to the last valid block. It never goes forward, the next block on top does that.
+   - The database doesn't know which blocks are invalid. So if the parent of a block isn't on the best chain of the
+     shard, its ancestors are checked too, down to the best chain.
+   - The archiver catches up if the best block went back before it was initialized.
+   - Not done yet, needed for running a shard (step 6): after a restart, load Proof-of-Time outputs from stored beacon
+     chain block bodies into `PotVerifier`, from the slot of the oldest shard block that isn't final on. Otherwise,
+     `update_best_block()` goes back further than necessary after opening. Blocks that it can't check count as invalid.
 4. Block builder, block producer and the composite `BlockProducer`.
 
 Block 0 has the values of the beacon chain block that created the shard where it has them (slot, Proof-of-Time outputs,
