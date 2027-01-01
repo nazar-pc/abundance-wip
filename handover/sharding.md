@@ -194,8 +194,8 @@ doesn't include it. So balances of farmers must not be there.
    super segments.
 9. Shard assignment, rotations and limits in the node, then networking and sync.
 
-**Decided** (2026-12-31), step 5 in parts that are reviewed one by one, the first one is on
-`claude/intermediate-shard-verification`:
+**Decided** (2026-12-31), step 5 in parts that are reviewed one by one, the first two are
+merged:
 
 1. Verification: block 0, the reference rule and `IntermediateShardBlockVerification`, with whole sealed blocks in tests.
    **Decided** (2027-01-01): Proof-of-Time outputs up to the future slot of a shard block have to be verified before its
@@ -203,7 +203,7 @@ doesn't include it. So balances of farmers must not be there.
    sent the block. Verification never computes them: `UnknownProofOfTime` means that they were missing and to try again,
    `InvalidProofOfTime` that the block is invalid. After a restart, the outputs have to be loaded from stored beacon chain
    block bodies. Without checkpoints, a slot can only be checked from both ends if its seed and output are both known.
-2. Database: `ChainInfoWrite::set_best_block()` on `claude/discard-blocks-in-database`, in review. It makes a lower block
+2. Database: `ChainInfoWrite::set_best_block()`, merged. It makes a lower block
    the best one, the blocks above it stay known as a fork.
    - **Decided** (2027-01-01, idea of the maintainer): blocks that became invalid aren't removed. The first version did
      that, and had to write them again once the beacon chain switched back, which complicated writes and replay.
@@ -212,8 +212,7 @@ doesn't include it. So balances of farmers must not be there.
    - The lower best block isn't recorded on disk. After a restart, the longest chain is the best one again.
    - It was compared with a simple model in 1000 random runs with restarts, delayed writes and the minimum database size.
      That test isn't in the repository.
-3. Import: `ChildShardBlockImport` on `claude/intermediate-shard-import`, built on top of the first two parts before they
-   were merged. It works for leaf shards too.
+3. Import: `ChildShardBlockImport` on `claude/intermediate-shard-import`, in review. It works for leaf shards too.
    - **Decided** (2027-01-01): only the reference and Proof-of-Time outputs depend on the best beacon chain, and both are
      cheap to check. Block import repeats these two checks right before it persists a block, holding a lock that
      `update_best_block()` also takes, so no change of the beacon chain can be missed. Expensive checks must stay in
