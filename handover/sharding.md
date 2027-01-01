@@ -205,10 +205,11 @@ doesn't include it. So balances of farmers must not be there.
    has to accept a block that was written twice (`InvalidStorageItemError::BlockAlreadyKnown` today).
 3. Import: the flow that both kinds of blocks share, and checking shard blocks again when the best beacon chain block
    changes and when a shard is opened. A beacon chain reorg during the import of a shard block must not be missed.
-   **Proposed:** only the reference and Proof-of-Time outputs depend on the best beacon chain, and both are cheap to
+   **Decided** (2027-01-01): only the reference and Proof-of-Time outputs depend on the best beacon chain, and both are cheap to
    check. Everything else depends on the referenced block itself, so results stay valid. So block import repeats these
    two checks right before it persists a block, holding a lock that handling a new best beacon chain block also takes.
    Then nothing has to be carried from concurrent to sequential verification, and no change can be missed.
+   Expensive checks must stay in concurrent verification only, it exists so that blocks are verified in parallel.
 4. Block builder, block producer and the composite `BlockProducer`.
 
 Block 0 has the values of the beacon chain block that created the shard where it has them (slot, Proof-of-Time outputs,
