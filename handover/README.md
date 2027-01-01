@@ -26,9 +26,8 @@ open are in them. The original design documents and notes are lost.
 1. **Sharding.** This is where the project is going (see the status update of 2026-12-24), and most open items belong to
    it. It starts with decisions that the book marks with `TODO` comments, see [what to work on
    next](client-database.md#what-to-work-on-next) and the newer [findings and order](sharding.md).
-2. **Gaps in the database for shards.** A shard with old data can't be Snap synced, and the best block can't go back to a
-   lower one. The first should be decided along with sync, see
-   [gaps](client-database.md#gaps-in-the-database-that-sharding-will-hit).
+2. **Gaps in the database for shards.** A shard with old data can't be Snap synced, which should be decided along with
+   sync, see [gaps](client-database.md#gaps-in-the-database-that-sharding-will-hit).
 3. **Chain state.** It doesn't exist yet and unblocks several items: the maximum block size, `recent_segments`, the
    highest local segment indices of shards for Snap sync.
 4. **A fresh search for bugs and cleanups.** The last one was on 2026-11-26 and all its findings are resolved. Since

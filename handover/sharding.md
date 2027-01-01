@@ -120,8 +120,8 @@ say that segments included earlier are gone. The format can't express that today
 ### The best block of a shard has to be able to go back
 
 If the beacon chain block that a shard block references is replaced, the shard continues from its last block with a
-valid reference, usually at a lower block number. `persist_block()` and `BlockTree` can't do that, a new best block
-always has the block number of the previous one plus one.
+valid reference, usually at a lower block number. `persist_block()` can't do that, a new best block always has the block
+number of the previous one plus one. `ChainInfoWrite::discard_block()` is for this, see part 2 of step 5 below.
 
 It is needed on a single node without networking too. Every database instance loses its newest blocks on a restart
 independently of the others, so a shard can come back with references to beacon chain blocks that don't exist anymore.
@@ -203,9 +203,14 @@ doesn't include it. So balances of farmers must not be there.
    sent the block. Verification never computes them: `UnknownProofOfTime` means that they were missing and to try again,
    `InvalidProofOfTime` that the block is invalid. After a restart, the outputs have to be loaded from stored beacon chain
    block bodies. Without checkpoints, a slot can only be checked from both ends if its seed and output are both known.
-2. Database: discard a block with its descendants, the longest remaining chain becomes the best one. The number up to
-   which blocks are confirmed must not decrease. A discarded block can be imported again after another reorg, so replay
-   has to accept a block that was written twice (`InvalidStorageItemError::BlockAlreadyKnown` today).
+2. Database: `ChainInfoWrite::discard_block()` on `claude/discard-blocks-in-database`, in review. It discards a block with
+   its descendants, the longest remaining chain becomes the best one.
+   - Final blocks stay final: limits for forks and discarding count from the highest best block there was.
+   - Discarding isn't recorded on disk. Discarded blocks that were written are back after opening a shard, so import has
+     to check blocks from the oldest one that isn't final on, and discard again.
+   - A block can be written twice. Replay keeps the first location, since descendants may be in front of the second one.
+   - It was compared with a simple model in 1000 random runs with restarts, delayed writes and the minimum database size.
+     That test isn't in the repository.
 3. Import: the flow that both kinds of blocks share, and checking shard blocks again when the best beacon chain block
    changes and when a shard is opened. A beacon chain reorg during the import of a shard block must not be missed.
    **Decided** (2027-01-01): only the reference and Proof-of-Time outputs depend on the best beacon chain, and both are cheap to
@@ -213,6 +218,9 @@ doesn't include it. So balances of farmers must not be there.
    two checks right before it persists a block, holding a lock that handling a new best beacon chain block also takes.
    Then nothing has to be carried from concurrent to sequential verification, and no change can be missed.
    Expensive checks must stay in concurrent verification only, it exists so that blocks are verified in parallel.
+   The best block number of a shard can decrease, and the archiver doesn't expect that: it has to skip blocks that it
+   archived already, and has to start before invalid blocks are discarded after opening. Otherwise it may resume from an
+   older segment than the retained blocks allow for.
 4. Block builder, block producer and the composite `BlockProducer`.
 
 Block 0 has the values of the beacon chain block that created the shard where it has them (slot, Proof-of-Time outputs,
