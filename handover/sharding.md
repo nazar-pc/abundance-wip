@@ -99,14 +99,14 @@ The scripts are in [simulations](simulations). `reference_rules.py` compares oth
 
 The beacon chain drops a segment of a shard only if a later block in the shard confirmation window includes a new
 segment of the same shard with the same or a lower local segment index (`surviving_shard_segment_roots()` in
-`ab-client-consensus-common/src/consensus_parameters.rs`, and the book's `Consensus/Sharding/Sharded_history.md`). A
+`ab-client-consensus-common/src/super_segments.rs`, and the book's `Consensus/Sharding/Sharded_history.md`). A
 shard that replaces the block without including another segment isn't noticed:
 
 1. A farm uses one valid solution for an intermediate shard block with a made-up segment, and the beacon chain includes
    it. It can't know that the segment is wrong.
 2. Honest nodes of the shard replace the block. Their fork has no segment, because the shard has no complete one yet.
 3. The made-up segment is confirmed after `shard_confirmation_depth` blocks and becomes a part of global history.
-4. The real segment with this index comes later. The shard has to include it, and `check_shard_segments()` rejects it
+4. The real segment with this index comes later. The shard has to include it, and `check_beacon_chain_shard_segments()` rejects it
    with `ShardSegmentAlreadyConfirmed`. Once blocks have to be included without gaps, nothing of the shard can be
    included anymore.
 
@@ -155,11 +155,12 @@ Going back to a lower best block is then only needed for shards, and comes with 
 - **Slot worker:** `claim_slot()` skips a slot if the best beacon chain block is at that slot or later, which would also
   stop shard blocks for it, and collects checkpoints for the beacon chain block body. Both belong in the beacon chain
   block producer.
-- **Segments of leaf shards on intermediate shards:** `check_child_shard_segments()` can't be used there as is. It needs
+- **Segments of leaf shards on intermediate shards:** `check_beacon_chain_shard_segments()` can't be used there. It needs
   the segments that earlier blocks of the same chain included, which the database only has for the beacon chain. And its
   rules are about beacon chain blocks: after the shard confirmation window, it continues from super segments. An
   intermediate shard isn't at the pace of the beacon chain, so a segment can leave the window before it is in a super
-  segment, and then the check rejects the next, valid one. Belongs to the light client of leaf shards.
+  segment, and then the check rejects the next, valid one. **Decided** to leave it for the light client of
+  leaf shards.
 - **Headers of included blocks** are not in memory once the beacon chain block is written, only `shard_segment_roots`
   are. A small record for each included block can be kept next to them in `BeaconChainBlockDetails`.
 - **State root of native contracts:** `Contract::code()` contains the file, line and column of the contract, and
