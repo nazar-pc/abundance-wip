@@ -20,6 +20,9 @@ const CONSENSUS_CONSTANTS: ConsensusConstants = ConsensusConstants {
     // block_confirmation_depth: BlockNumber::from(200),
     block_confirmation_depth: BlockNumber::from(20),
     // TODO: Reduced values just for testing to hit potential bugs sooner
+    // child_shard_block_confirmation_depth: BlockNumber::from(300),
+    child_shard_block_confirmation_depth: BlockNumber::from(50),
+    // TODO: Reduced values just for testing to hit potential bugs sooner
     // child_shard_reorg_window: BlockNumber::from(1080),
     child_shard_reorg_window: BlockNumber::from(108),
     block_authoring_delay: SlotNumber::from(4),
@@ -112,6 +115,14 @@ const {
     assert!(
         u64::from(CONSENSUS_CONSTANTS.min_beacon_chain_reference_depth)
             <= u64::from(CONSENSUS_CONSTANTS.max_beacon_chain_reference_depth)
+    );
+    // The beacon chain must advance this much before a shard block becomes permanent, shards that
+    // are as fast as the beacon chain would have to wait for it all the time otherwise
+    assert!(
+        u64::from(CONSENSUS_CONSTANTS.child_shard_block_confirmation_depth) - 1
+            > u64::from(CONSENSUS_CONSTANTS.block_confirmation_depth)
+                + u64::from(CONSENSUS_CONSTANTS.max_beacon_chain_reference_depth)
+                - u64::from(CONSENSUS_CONSTANTS.min_beacon_chain_reference_depth)
     );
     // There must be at least two sets of farmers producing shard blocks before confirmation
     assert!(

@@ -2,8 +2,9 @@ use crate::intermediate_shard::IntermediateShardBlockVerification;
 use crate::test_utils::{
     BeaconChainBlockParts, CONSENSUS_CONSTANTS, MockBeaconChain, TestBeaconChain,
 };
-use crate::{BlockVerificationError, ChildShardBlockVerification};
+use crate::{BlockVerificationError, ChildShardBlockVerification, VerificationChainInfo};
 use ab_client_api::{BlockDetails, BlockOrigin, ChainInfo, ReadBlockError};
+use ab_client_consensus_common::ConsensusConstants;
 use ab_client_consensus_common::child_shard_blocks::{
     BeaconChainReferenceError, create_first_intermediate_shard_block,
 };
@@ -21,6 +22,7 @@ use ab_core_primitives::shard::ShardIndex;
 use ab_core_primitives::solutions::{SolutionRange, SolutionVerifyError};
 use ab_core_primitives::trees::BlockMerkleMountainRange;
 use ab_proof_of_space::shim::ShimTable;
+use cast_as::CastFrom;
 use core::assert_matches;
 use futures::executor::block_on;
 use std::{iter, mem};
@@ -93,6 +95,21 @@ impl ChainInfo<OwnedIntermediateShardBlock> for MockShardChain {
     }
 }
 
+impl VerificationChainInfo<OwnedIntermediateShardBlock> for MockShardChain {
+    fn ancestor_header(
+        &self,
+        ancestor_block_number: BlockNumber,
+        descendant_block_root: &BlockRoot,
+    ) -> Option<OwnedIntermediateShardHeader> {
+        // There is only one chain
+        assert_eq!(*self.best_header().root(), *descendant_block_root);
+
+        self.blocks
+            .get(usize::cast_from(u64::from(ancestor_block_number)))
+            .map(|(header, _mmr)| header.clone())
+    }
+}
+
 impl MockShardChain {
     fn add_block(&mut self, block: &OwnedIntermediateShardBlock) {
         let mut mmr = self.blocks.last().map_or_default(|(_header, mmr)| *mmr);
@@ -112,6 +129,7 @@ struct BlockParts {
 }
 
 struct TestSetup {
+    consensus_constants: ConsensusConstants,
     beacon_chain: TestBeaconChain,
     pot_verifier: PotVerifier,
     chain: MockShardChain,
@@ -133,6 +151,7 @@ impl TestSetup {
         }
 
         Self {
+            consensus_constants: CONSENSUS_CONSTANTS,
             pot_verifier: beacon_chain.pot_verifier(),
             beacon_chain,
             chain,
@@ -223,7 +242,7 @@ impl TestSetup {
         &self,
     ) -> IntermediateShardBlockVerification<ShimTable, MockShardChain, MockBeaconChain> {
         IntermediateShardBlockVerification::new(
-            CONSENSUS_CONSTANTS,
+            self.consensus_constants,
             self.beacon_chain.chain.genesis_root(),
             self.pot_verifier.clone(),
             self.chain.clone(),
@@ -245,6 +264,7 @@ impl TestSetup {
             &Blake3Hash::new(parent_mmr.root().unwrap()),
             &self.seal(block_parts),
             &BlockOrigin::Broadcast,
+            &self.chain,
         )
     }
 
@@ -355,6 +375,43 @@ fn verified_block_depends_on_best_beacon_chain() {
         verify(&setup, &block),
         Err(BlockVerificationError::UnknownProofOfTime)
     );
+}
+
+#[test]
+fn beacon_chain_must_advance_before_shard_blocks_become_permanent() {
+    // Block 1 makes block 0 permanent, which references beacon chain block 0. With equal limits of
+    // the reference depth, the beacon chain must advance by `block_confirmation_depth`.
+    let mut setup = TestSetup::new(5);
+    setup.consensus_constants.max_beacon_chain_reference_depth =
+        setup.consensus_constants.min_beacon_chain_reference_depth;
+    setup
+        .consensus_constants
+        .child_shard_block_confirmation_depth = BlockNumber::from(2);
+    let block_parts = setup.block_parts(3);
+
+    setup.consensus_constants.block_confirmation_depth = BlockNumber::from(4);
+    let Err(BlockVerificationError::InvalidBeaconChainReference { error }) =
+        setup.verify_concurrent(&block_parts)
+    else {
+        panic!("Beacon chain block 3 is not enough");
+    };
+    assert_eq!(
+        error,
+        BeaconChainReferenceError::TooFarAhead {
+            number: BlockNumber::from(3),
+            min_number: BlockNumber::from(4),
+        }
+    );
+
+    setup.consensus_constants.block_confirmation_depth = BlockNumber::from(3);
+    setup.verify(&block_parts).unwrap();
+
+    // With a larger depth on the shard, no block becomes permanent yet
+    setup.consensus_constants.block_confirmation_depth = BlockNumber::from(4);
+    setup
+        .consensus_constants
+        .child_shard_block_confirmation_depth = BlockNumber::from(3);
+    setup.verify(&block_parts).unwrap();
 }
 
 #[test]

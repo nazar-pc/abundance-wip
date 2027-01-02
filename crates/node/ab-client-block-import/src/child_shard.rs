@@ -112,11 +112,10 @@ where
 /// The best block stays the same if it is valid and there is nothing higher, `None` is returned
 /// then. What is left of the best chain is preferred over forks of the same height.
 ///
-/// Blocks are checked down to the first one that is final, deeper ones can't be replaced anymore.
-// TODO: A beacon chain reorg about as deep as block confirmation depth can make final blocks
-//  invalid. It isn't always noticed, since a block may still be valid when the one before it is
-//  not. The shard has to start over with sync then, see
-//  `SetBestBlockError::OutsideAcceptableRange`.
+/// Only blocks that can still be replaced are checked. The ones before them never become invalid,
+/// see [`check_beacon_chain_advance()`].
+///
+/// [`check_beacon_chain_advance()`]: ab_client_consensus_common::child_shard_blocks::check_beacon_chain_advance
 pub(crate) fn find_best_valid_block<Block, CI, BV>(
     chain_info: &CI,
     block_verification: &BV,
@@ -175,7 +174,7 @@ where
 }
 
 /// Find the last block before the first invalid one on the chain that ends with the block with
-/// `header`, checking blocks down to `final_block_number`
+/// `header`, checking blocks above `final_block_number`
 fn find_last_valid_block<Block, CI, BV>(
     chain_info: &CI,
     block_verification: &BV,
@@ -190,7 +189,7 @@ where
     let mut last_valid_header = header.clone();
     // A block may be invalid even if all blocks after it are valid, so all of them are checked. The
     // first block of the shard has no parent and is always valid.
-    while header.header().prefix.number >= final_block_number
+    while header.header().prefix.number > final_block_number
         && let Some(parent_header) = chain_info.header(&header.header().prefix.parent_root)
     {
         if let Err(error) =

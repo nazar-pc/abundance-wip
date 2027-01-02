@@ -116,8 +116,6 @@ pub enum SetBestBlockError {
     /// Unknown block root
     #[error("Unknown block root")]
     UnknownBlockRoot,
-    // TODO: A very deep beacon chain reorg can make a final block of a shard invalid, then the
-    //  shard has to start over with sync, like after following an abandoned fork for too long
     /// Block is outside the acceptable range, blocks above it can't change anymore
     #[error("Block is outside the acceptable range")]
     OutsideAcceptableRange,

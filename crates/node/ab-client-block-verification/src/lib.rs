@@ -77,6 +77,12 @@ pub enum BlockVerificationError {
         #[from]
         error: BeaconChainReferenceError,
     },
+    /// Ancestor that the block is checked with was not found
+    #[error("Ancestor {block_number} that the block is checked with was not found")]
+    AncestorNotFound {
+        /// Block number of the ancestor
+        block_number: BlockNumber,
+    },
     /// Invalid proof of time
     #[error("Invalid proof of time")]
     InvalidProofOfTime,

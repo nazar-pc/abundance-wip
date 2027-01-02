@@ -1,5 +1,5 @@
 use crate::child_shard_blocks::{
-    BeaconChainReferenceError, create_first_intermediate_shard_block,
+    BeaconChainReferenceError, check_beacon_chain_advance, create_first_intermediate_shard_block,
     find_referenced_beacon_chain_block,
 };
 use crate::test_utils::{MockBeaconChain, beacon_chain_header, consensus_constants};
@@ -208,6 +208,30 @@ fn referenced_block_must_not_be_older_than_the_one_of_the_parent() {
             parent_number: BlockNumber::from(5),
         })
     );
+}
+
+#[test]
+fn beacon_chain_blocks_of_permanent_shard_blocks_can_not_be_replaced() {
+    // The permanent shard block references beacon chain block 100 at the max depth of 8, so block
+    // 108 is the last one before its slot, and block 109 must not be replaced either. With
+    // `block_confirmation_depth` of 5, that takes best block 113. The min depth is 2, so the lowest
+    // block that can be referenced then is block 111.
+    let check = |number: u64| {
+        check_beacon_chain_advance(
+            &consensus_constants(),
+            &reference(100, BlockRoot::default()),
+            &reference(number, BlockRoot::default()),
+        )
+    };
+
+    assert_eq!(
+        check(110),
+        Err(BeaconChainReferenceError::TooFarAhead {
+            number: BlockNumber::from(110),
+            min_number: BlockNumber::from(111),
+        })
+    );
+    assert_eq!(check(111), Ok(()));
 }
 
 #[test]

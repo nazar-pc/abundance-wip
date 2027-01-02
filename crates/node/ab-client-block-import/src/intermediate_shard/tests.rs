@@ -452,21 +452,18 @@ fn best_block_can_be_on_a_fork() {
 }
 
 #[test]
-fn invalid_final_block_is_an_error() {
-    // genesis - c1 .. c8, the block at block offset `BLOCK_CONFIRMATION_DEPTH - 1` is final
+fn only_blocks_that_can_be_replaced_are_checked() {
+    // genesis - c1 .. c8, the block at block offset `BLOCK_CONFIRMATION_DEPTH - 1` can't be
+    // replaced
     let setup = TestSetup::new();
     let chain = setup.import_chain(setup.chain.best_root(), 1..=8, 0);
 
+    // `c4`
+    setup.set_invalid_blocks(&[chain[3]]);
+    assert_eq!(setup.update_best_block(), chain[7]);
     // `c5`
     setup.set_invalid_blocks(&[chain[4]]);
     assert_eq!(setup.update_best_block(), chain[3]);
-
-    // `c4`
-    setup.set_invalid_blocks(&[chain[3]]);
-    assert_matches!(
-        block_on(setup.block_import.update_best_block()),
-        Err(SetBestBlockError::OutsideAcceptableRange)
-    );
 }
 
 #[test]

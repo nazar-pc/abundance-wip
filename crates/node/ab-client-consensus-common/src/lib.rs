@@ -49,9 +49,21 @@ pub struct ConsensusConstants {
     /// The block lifecycle in the database is shown on `ClientDatabaseOptions` in
     /// `ab-client-database`.
     ///
-    /// This is from the perspective of the individual shard, with additional confirmation on the
-    /// beacon chain required for intermediate and leaf shards (see `child_shard_reorg_window`).
+    /// This is the depth on the beacon chain. Other shards confirm their blocks at
+    /// `child_shard_block_confirmation_depth`.
     pub block_confirmation_depth: BlockNumber,
+    /// Depth at which intermediate and leaf shards confirm their blocks, works the same way as
+    /// `block_confirmation_depth`.
+    ///
+    /// It is larger, because every beacon chain block that a confirmed shard block depends on has
+    /// to be confirmed too, and shards that are ahead of the beacon chain have to wait for it (see
+    /// [`check_beacon_chain_advance()`]).
+    ///
+    /// This is from the perspective of the individual shard, with additional confirmation on the
+    /// beacon chain required (see `child_shard_reorg_window`).
+    ///
+    /// [`check_beacon_chain_advance()`]: child_shard_blocks::check_beacon_chain_advance
+    pub child_shard_block_confirmation_depth: BlockNumber,
     /// Number of beacon chain blocks in which an intermediate or leaf shard can still replace its
     /// blocks and segments that the beacon chain includes.
     ///
@@ -62,8 +74,8 @@ pub struct ConsensusConstants {
     /// `block_confirmation_depth`).
     ///
     /// This is separate from the block confirmation on the corresponding shard itself, which
-    /// happens much sooner (see `block_confirmation_depth`), but can't be immediately trusted by
-    /// the beacon chain.
+    /// happens much sooner (see `child_shard_block_confirmation_depth`), but can't be immediately
+    /// trusted by the beacon chain.
     pub child_shard_reorg_window: BlockNumber,
     /// Number of slots between slot arrival and when the corresponding block can be produced
     pub block_authoring_delay: SlotNumber,

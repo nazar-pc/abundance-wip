@@ -66,6 +66,18 @@ pub enum BeaconChainReferenceError {
         /// Max depth
         max_depth: BlockNumber,
     },
+    /// The beacon chain hasn't advanced enough since the shard block that can't be replaced anymore
+    /// after this one, see [`check_beacon_chain_advance()`]
+    #[error(
+        "Referenced beacon chain block {number} must be at least {min_number}, the shard is too \
+        far ahead of the beacon chain"
+    )]
+    TooFarAhead {
+        /// Block number of the referenced block
+        number: BlockNumber,
+        /// The lowest block number that can be referenced
+        min_number: BlockNumber,
+    },
 }
 
 /// Beacon chain blocks that a shard block is checked with, see
@@ -143,6 +155,41 @@ where
         referenced_beacon_chain_header,
         last_beacon_chain_header,
     })
+}
+
+/// Check that the beacon chain has advanced enough for a shard block with `reference`.
+///
+/// After that block, the one [`ConsensusConstants::child_shard_block_confirmation_depth`]` - 1`
+/// blocks before it can't be replaced anymore, `permanent_block_reference` is the reference of the
+/// latter. It must never become invalid, since all nodes that follow the shard would be stuck then.
+/// So the beacon chain blocks that it depends on must not be replaceable anymore either:
+///
+/// ```text
+/// beacon chain block number
+/// permanent_block_reference                  referenced by the permanent shard block
+/// + max_beacon_chain_reference_depth         the last one before its slot at the latest
+/// + 1                                        would change its depth with an earlier slot
+/// + block_confirmation_depth - 1             the lowest best block after which the one above can't
+///                                            be replaced
+/// - min_beacon_chain_reference_depth         the lowest block that can be referenced on top of it
+/// ```
+pub fn check_beacon_chain_advance(
+    consensus_constants: &ConsensusConstants,
+    permanent_block_reference: &BlockHeaderBeaconChainReference,
+    reference: &BlockHeaderBeaconChainReference,
+) -> Result<(), BeaconChainReferenceError> {
+    let number = reference.number;
+    let min_number = permanent_block_reference
+        .number
+        .saturating_add(consensus_constants.max_beacon_chain_reference_depth)
+        .saturating_add(consensus_constants.block_confirmation_depth)
+        .saturating_sub(consensus_constants.min_beacon_chain_reference_depth);
+
+    if number < min_number {
+        return Err(BeaconChainReferenceError::TooFarAhead { number, min_number });
+    }
+
+    Ok(())
 }
 
 /// Create block 0 of intermediate shard `shard_index`, which every node does itself.

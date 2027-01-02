@@ -25,7 +25,7 @@ use send_future::SendFuture;
 pub struct IntermediateShardBlockImport<CI, BV> {
     shared: SharedBlockImport<OwnedIntermediateShardBlock, CI>,
     block_verification: BV,
-    /// The value of `ConsensusConstants::block_confirmation_depth`
+    /// The value of `ConsensusConstants::child_shard_block_confirmation_depth`
     block_confirmation_depth: BlockNumber,
 }
 
@@ -78,12 +78,9 @@ where
     /// lower block than before or a block on a fork.
     ///
     /// Must be called every time the best beacon chain block changes, and when the shard is opened,
-    /// since the beacon chain may have changed since it was closed. Proof of time of blocks from
-    /// the last final one on must be verified already, like for
+    /// since the beacon chain may have changed since it was closed. Proof of time of blocks that
+    /// can still be replaced must be verified already, like for
     /// [`BlockVerification::verify_concurrent()`].
-    ///
-    /// Returns an error if the last final block is not valid anymore, the shard can't continue from
-    /// a block before it.
     ///
     /// [`BlockVerification::verify_concurrent()`]: ab_client_block_verification::BlockVerification::verify_concurrent
     pub async fn update_best_block(&self) -> Result<(), SetBestBlockError> {

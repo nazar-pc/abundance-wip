@@ -27,6 +27,7 @@ use triomphe::Arc;
 pub(crate) fn consensus_constants() -> ConsensusConstants {
     ConsensusConstants {
         block_confirmation_depth: BlockNumber::from(5),
+        child_shard_block_confirmation_depth: BlockNumber::from(20),
         child_shard_reorg_window: BlockNumber::from(2),
         block_authoring_delay: SlotNumber::from(4),
         pot: PotConsensusConstants {

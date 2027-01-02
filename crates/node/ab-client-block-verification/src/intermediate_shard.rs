@@ -12,7 +12,7 @@ use crate::{
 use ab_client_api::{BeaconChainInfo, BlockOrigin, ChainInfo};
 use ab_client_consensus_common::ConsensusConstants;
 use ab_client_consensus_common::child_shard_blocks::{
-    ReferencedBeaconChainBlock, find_referenced_beacon_chain_block,
+    ReferencedBeaconChainBlock, check_beacon_chain_advance, find_referenced_beacon_chain_block,
 };
 use ab_client_consensus_common::consensus_parameters::{
     SolutionParameters, derive_solution_parameters,
@@ -59,12 +59,18 @@ where
         parent_block_mmr_root: &Blake3Hash,
         block: &OwnedIntermediateShardBlock,
         origin: &BlockOrigin,
-        _verification_chain_info: &VCI,
+        verification_chain_info: &VCI,
     ) -> impl Future<Output = Result<(), BlockVerificationError>>
     where
         VCI: VerificationChainInfo<OwnedIntermediateShardBlock>,
     {
-        ready(self.verify_concurrent(parent_header, parent_block_mmr_root, block, origin))
+        ready(self.verify_concurrent(
+            parent_header,
+            parent_block_mmr_root,
+            block,
+            origin,
+            verification_chain_info,
+        ))
     }
 
     #[inline(always)]
@@ -156,6 +162,38 @@ where
         Ok(referenced_beacon_chain_header)
     }
 
+    /// Check that the beacon chain has advanced enough since the block that can't be replaced
+    /// anymore after the block with `header`, see [`check_beacon_chain_advance()`]
+    fn check_beacon_chain_advance<VCI>(
+        &self,
+        header: &IntermediateShardHeader<'_>,
+        verification_chain_info: &VCI,
+    ) -> Result<(), BlockVerificationError>
+    where
+        VCI: VerificationChainInfo<OwnedIntermediateShardBlock>,
+    {
+        let Some(permanent_block_number) = (header.prefix.number + BlockNumber::ONE).checked_sub(
+            self.consensus_constants
+                .child_shard_block_confirmation_depth,
+        ) else {
+            // No block is that far back yet
+            return Ok(());
+        };
+        let permanent_header = verification_chain_info
+            .ancestor_header(permanent_block_number, &header.prefix.parent_root)
+            .ok_or(BlockVerificationError::AncestorNotFound {
+                block_number: permanent_block_number,
+            })?;
+
+        check_beacon_chain_advance(
+            &self.consensus_constants,
+            permanent_header.header().beacon_chain_reference(),
+            header.beacon_chain_reference(),
+        )?;
+
+        Ok(())
+    }
+
     fn check_body(
         &self,
         block_number: BlockNumber,
@@ -174,13 +212,17 @@ where
         Ok(())
     }
 
-    fn verify_concurrent(
+    fn verify_concurrent<VCI>(
         &self,
         parent_header: &IntermediateShardHeader<'_>,
         parent_block_mmr_root: &Blake3Hash,
         block: &OwnedIntermediateShardBlock,
         _origin: &BlockOrigin,
-    ) -> Result<(), BlockVerificationError> {
+        verification_chain_info: &VCI,
+    ) -> Result<(), BlockVerificationError>
+    where
+        VCI: VerificationChainInfo<OwnedIntermediateShardBlock>,
+    {
         let header = block.header.header();
 
         trace!(header = ?header, "Verify concurrent");
@@ -196,7 +238,8 @@ where
         if is_below_archiving_point(
             block_number,
             best_number,
-            self.consensus_constants.block_confirmation_depth,
+            self.consensus_constants
+                .child_shard_block_confirmation_depth,
         ) {
             debug!(
                 ?header,
@@ -218,6 +261,8 @@ where
         if slot <= parent_slot {
             return Err(BlockVerificationError::InvalidSlot { slot, parent_slot });
         }
+
+        self.check_beacon_chain_advance(header, verification_chain_info)?;
 
         let referenced_beacon_chain_header =
             self.check_reference_and_proof_of_time(parent_header, header)?;
@@ -273,7 +318,8 @@ where
         if is_below_archiving_point(
             block_number,
             best_number,
-            self.consensus_constants.block_confirmation_depth,
+            self.consensus_constants
+                .child_shard_block_confirmation_depth,
         ) {
             debug!(
                 ?header,
