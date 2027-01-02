@@ -2594,7 +2594,7 @@ fn retention_depth_covers_lookups_of_consensus_and_reopen_slack() {
             entropy_injection_lookback_depth,
             shard_rotation_interval,
             shard_rotation_delay,
-            shard_confirmation_depth,
+            child_shard_reorg_window,
             write_buffer_size,
         ),
         expected_beacon_chain_lookback_depth,
@@ -2616,7 +2616,7 @@ fn retention_depth_covers_lookups_of_consensus_and_reopen_slack() {
         let options = ClientDatabaseInnerOptions {
             write_buffer_size,
             block_confirmation_depth: BlockNumber::from(5),
-            shard_confirmation_depth: BlockNumber::from(shard_confirmation_depth),
+            child_shard_reorg_window: BlockNumber::from(child_shard_reorg_window),
             retarget_interval: BlockNumber::from(retarget_interval),
             entropy_injection_interval: BlockNumber::from(entropy_injection_interval),
             entropy_injection_lookback_depth: NonZeroU8::new(entropy_injection_lookback_depth)
@@ -2675,7 +2675,7 @@ where
 {
     DatabaseOptions {
         block_confirmation_depth: BlockNumber::from(2),
-        shard_confirmation_depth: BlockNumber::ONE,
+        child_shard_reorg_window: BlockNumber::ONE,
         retarget_interval: BlockNumber::ONE,
         entropy_injection_interval: BlockNumber::ONE,
         entropy_injection_lookback_depth: NonZeroU8::MIN,
@@ -3743,7 +3743,7 @@ fn default_max_fork_tip_distance_is_accepted_with_small_block_confirmation_depth
     for block_confirmation_depth in 2..=6 {
         open_database_with_options(DatabaseOptions {
             block_confirmation_depth: BlockNumber::from(block_confirmation_depth),
-            shard_confirmation_depth: BlockNumber::ONE,
+            child_shard_reorg_window: BlockNumber::ONE,
             retarget_interval: BlockNumber::ONE,
             entropy_injection_interval: BlockNumber::ONE,
             entropy_injection_lookback_depth: NonZeroU8::MIN,

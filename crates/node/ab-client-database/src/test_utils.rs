@@ -746,7 +746,7 @@ where
     ClientDatabaseOptions {
         write_buffer_size: 0,
         block_confirmation_depth: BLOCK_CONFIRMATION_DEPTH,
-        shard_confirmation_depth: BlockNumber::from(2),
+        child_shard_reorg_window: BlockNumber::from(2),
         retarget_interval: BlockNumber::from(3),
         entropy_injection_interval: BlockNumber::from(2),
         entropy_injection_lookback_depth: NonZeroU8::new(2).unwrap(),
@@ -810,7 +810,7 @@ pub(crate) fn reopen(database: Database, storage_backend: &MemoryStorageBackend)
     let ClientDatabaseInnerOptions {
         write_buffer_size,
         block_confirmation_depth,
-        shard_confirmation_depth,
+        child_shard_reorg_window,
         retarget_interval,
         entropy_injection_interval,
         entropy_injection_lookback_depth,
@@ -831,7 +831,7 @@ pub(crate) fn reopen(database: Database, storage_backend: &MemoryStorageBackend)
     open_database_with_options(DatabaseOptions {
         write_buffer_size,
         block_confirmation_depth,
-        shard_confirmation_depth,
+        child_shard_reorg_window,
         retarget_interval,
         entropy_injection_interval,
         entropy_injection_lookback_depth,

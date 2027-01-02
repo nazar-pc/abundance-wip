@@ -118,11 +118,11 @@ where
     }
 }
 
-/// New shard segment roots of a base block that were not replaced in its shard confirmation window,
+/// New shard segment roots of a base block that were not replaced in its child shard reorg window,
 /// in the order of the base block.
 ///
 /// `shard_segment_roots` are included in the base block, `window_shard_segment_roots` in each block
-/// of its shard confirmation window. Segments that are not new are ignored in both, they have an
+/// of its child shard reorg window. Segments that are not new are ignored in both, they have an
 /// earlier base block.
 fn surviving_shard_segment_roots<'a>(
     shard_segment_roots: &'a [ShardSegmentRoot],
@@ -158,18 +158,18 @@ fn surviving_shard_segment_roots<'a>(
 /// Derive a super segment for a block with a specified parent block number and root.
 ///
 /// For block `n` shard segment roots of blocks
-/// `n - block_confirmation_depth - shard_confirmation_depth ..= n - block_confirmation_depth` on
+/// `n - block_confirmation_depth - child_shard_reorg_window ..= n - block_confirmation_depth` on
 /// its chain are read (see [`ConsensusConstants::block_confirmation_depth`] and
-/// [`ConsensusConstants::shard_confirmation_depth`]).
+/// [`ConsensusConstants::child_shard_reorg_window`]).
 ///
 /// [`ConsensusConstants::block_confirmation_depth`]: crate::ConsensusConstants::block_confirmation_depth
-/// [`ConsensusConstants::shard_confirmation_depth`]: crate::ConsensusConstants::shard_confirmation_depth
+/// [`ConsensusConstants::child_shard_reorg_window`]: crate::ConsensusConstants::child_shard_reorg_window
 pub fn derive_super_segment_for_block<BCI>(
     chain_info: &BCI,
     parent_block_number: BlockNumber,
     parent_block_root: &BlockRoot,
     block_confirmation_depth: BlockNumber,
-    shard_confirmation_depth: BlockNumber,
+    child_shard_reorg_window: BlockNumber,
 ) -> Result<Option<SuperSegment>, DeriveSuperSegmentForBlockError>
 where
     BCI: DeriveSuperSegmentForBlockChainInfo,
@@ -213,12 +213,12 @@ where
     let own_segment_roots = chain_info.segment_roots_for_block(target_block_number);
 
     let shard_segment_roots_with_window = target_block_number
-        .checked_sub(block_confirmation_depth.saturating_add(shard_confirmation_depth))
+        .checked_sub(block_confirmation_depth.saturating_add(child_shard_reorg_window))
         .map(|base_block_number| {
             let shard_segment_roots =
                 chain_info.shard_segment_roots(base_block_number, parent_block_root)?;
             let window_shard_segment_roots = (base_block_number + BlockNumber::ONE..)
-                .take(usize::cast_from(u64::from(shard_confirmation_depth)))
+                .take(usize::cast_from(u64::from(child_shard_reorg_window)))
                 .map(|block_number| chain_info.shard_segment_roots(block_number, parent_block_root))
                 .collect::<Result<Vec<_>, _>>()?;
 
@@ -333,8 +333,8 @@ where
 
 /// Check shard segments listed in a block with a specified number and parent.
 ///
-/// Shard segments of a base block that survive its shard confirmation window (see
-/// [`ConsensusConstants::shard_confirmation_depth`]) are confirmed and will be included in a super
+/// Shard segments of a base block that survive its child shard reorg window (see
+/// [`ConsensusConstants::child_shard_reorg_window`]) are confirmed and will be included in a super
 /// segment, a shard can't reorg them anymore, so they can't be listed again. Local segment indices
 /// of each shard must also continue its most recent listing without gaps. The first
 /// [`OwnSegments`] of a shard in the block may start below that to list segments again after a
@@ -345,14 +345,14 @@ where
 /// `shard_segments` are segments of intermediate and leaf shards listed in the block.
 ///
 /// [`ConsensusConstants::block_confirmation_depth`]: crate::ConsensusConstants::block_confirmation_depth
-/// [`ConsensusConstants::shard_confirmation_depth`]: crate::ConsensusConstants::shard_confirmation_depth
+/// [`ConsensusConstants::child_shard_reorg_window`]: crate::ConsensusConstants::child_shard_reorg_window
 pub fn check_beacon_chain_shard_segments<'a, BCI, Iter>(
     chain_info: &BCI,
     block_number: BlockNumber,
     parent_block_root: &BlockRoot,
     shard_segments: Iter,
     block_confirmation_depth: BlockNumber,
-    shard_confirmation_depth: BlockNumber,
+    child_shard_reorg_window: BlockNumber,
 ) -> Result<(), CheckBeaconChainShardSegmentsError>
 where
     BCI: CheckBeaconChainShardSegmentsChainInfo,
@@ -370,11 +370,11 @@ where
     // segments.
     let first_unpersisted_base_block_number = block_number
         .checked_sub(block_confirmation_depth)
-        .and_then(|block_number| block_number.checked_sub(shard_confirmation_depth))
+        .and_then(|block_number| block_number.checked_sub(child_shard_reorg_window))
         .unwrap_or_default()
         .max(BlockNumber::ONE);
 
-    // Each block is read once, as a base block, as a part of shard confirmation windows of earlier
+    // Each block is read once, as a base block, as a part of child shard reorg windows of earlier
     // base blocks and for the most recent listing of each shard
     let mut shard_segment_roots = Vec::new();
     let mut last_listed_local_segment_indices = HashMap::<ShardIndex, LocalSegmentIndex>::new();
@@ -395,23 +395,20 @@ where
 
     let mut max_confirmed_local_segment_indices = HashMap::<ShardIndex, LocalSegmentIndex>::new();
     // Nothing is confirmed by base blocks whose super segments are not persisted yet unless the
-    // last base block whose shard confirmation window ends before this block is above the genesis
+    // last base block whose child shard reorg window ends before this block is above the genesis
     // block, which lists no shard segments
     if block_number
-        .checked_sub(shard_confirmation_depth)
+        .checked_sub(child_shard_reorg_window)
         .and_then(|block_number| block_number.checked_sub(BlockNumber::ONE))
         .is_some_and(|last_confirmed_base_block_number| {
             last_confirmed_base_block_number != BlockNumber::ZERO
         })
     {
-        let shard_confirmation_window_length =
-            usize::cast_from(u64::from(shard_confirmation_depth))
-                .checked_add(1)
-                .expect("At least `shard_confirmation_depth + 1` blocks were read above; qed");
+        let window_length = usize::cast_from(u64::from(child_shard_reorg_window))
+            .checked_add(1)
+            .expect("At least `child_shard_reorg_window + 1` blocks were read above; qed");
 
-        for blocks_shard_segment_roots in
-            shard_segment_roots.windows(shard_confirmation_window_length)
-        {
+        for blocks_shard_segment_roots in shard_segment_roots.windows(window_length) {
             let (base_shard_segment_roots, window_shard_segment_roots) = blocks_shard_segment_roots
                 .split_first()
                 .expect("Window length is not zero; qed");

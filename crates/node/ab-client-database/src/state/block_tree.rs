@@ -84,7 +84,7 @@ impl BeaconChainBlockDetails {
     /// Details of a block with `body`. `ancestors` are details of its ancestors from the parent
     /// block on.
     ///
-    /// Ancestors up to the shard confirmation depth are sufficient to find repeated shard segments
+    /// Ancestors up to the child shard reorg window are sufficient to find repeated shard segments
     /// (see [`ShardSegmentRoot::is_new`]), older ones are either replaced or confirmed and can't be
     /// included again.
     pub(crate) fn new<'a, Ancestors>(body: &BeaconChainBody<'_>, ancestors: Ancestors) -> Self
@@ -680,7 +680,7 @@ where
         }
 
         let beacon_chain_block_details =
-            self.new_beacon_chain_block_details(&block, options.shard_confirmation_depth);
+            self.new_beacon_chain_block_details(&block, options.child_shard_reorg_window);
 
         // Store new block in the state
         self.block_roots.insert(block_root, block_number);
@@ -740,7 +740,7 @@ where
         }
 
         let beacon_chain_block_details =
-            self.new_beacon_chain_block_details(&block, options.shard_confirmation_depth);
+            self.new_beacon_chain_block_details(&block, options.child_shard_reorg_window);
 
         let is_new_best = block_number > self.best_tip().number;
         let blocks_at_height = self.blocks.get_mut(block_offset).ok_or_else(|| {
@@ -870,7 +870,7 @@ where
     fn new_beacon_chain_block_details(
         &self,
         block: &Block,
-        shard_confirmation_depth: BlockNumber,
+        child_shard_reorg_window: BlockNumber,
     ) -> Option<BeaconChainBlockDetails> {
         let block = <dyn Any>::downcast_ref::<OwnedBeaconChainBlock>(block)?;
 
@@ -884,7 +884,7 @@ where
             .blocks
             .iter()
             .skip(parent_block_offset)
-            .take(usize::cast_from(u64::from(shard_confirmation_depth)))
+            .take(usize::cast_from(u64::from(child_shard_reorg_window)))
             .map_while(|blocks_at_height| {
                 let ancestor_block = blocks_at_height
                     .forks

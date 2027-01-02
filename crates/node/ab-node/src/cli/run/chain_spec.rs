@@ -20,8 +20,8 @@ const CONSENSUS_CONSTANTS: ConsensusConstants = ConsensusConstants {
     // block_confirmation_depth: BlockNumber::from(200),
     block_confirmation_depth: BlockNumber::from(20),
     // TODO: Reduced values just for testing to hit potential bugs sooner
-    // shard_confirmation_depth: BlockNumber::from(1080),
-    shard_confirmation_depth: BlockNumber::from(108),
+    // child_shard_reorg_window: BlockNumber::from(1080),
+    child_shard_reorg_window: BlockNumber::from(108),
     block_authoring_delay: SlotNumber::from(4),
     pot: PotConsensusConstants {
         // TODO: Reduced values just for testing to hit potential bugs sooner
@@ -115,7 +115,7 @@ const {
     );
     // There must be at least two sets of farmers producing shard blocks before confirmation
     assert!(
-        u64::from(CONSENSUS_CONSTANTS.shard_confirmation_depth)
+        u64::from(CONSENSUS_CONSTANTS.child_shard_reorg_window)
             > u64::from(CONSENSUS_CONSTANTS.shard_rotation_interval)
     );
 }

@@ -392,11 +392,11 @@ pub struct ClientDatabaseOptions<GBB, StorageBackend> {
     /// Must be at least 2. The database records it when it is opened for the first time and is not
     /// opened with another value after that.
     pub block_confirmation_depth: BlockNumber,
-    /// Shard confirmation depth, the value of `ConsensusConstants::shard_confirmation_depth`.
+    /// Child shard reorg window, the value of `ConsensusConstants::child_shard_reorg_window`.
     ///
     /// The beacon chain looks up segment roots of other shards in its blocks that deep, so blocks
     /// within that depth are kept.
-    pub shard_confirmation_depth: BlockNumber,
+    pub child_shard_reorg_window: BlockNumber,
     /// Solution range retarget interval, the value of `ConsensusConstants::retarget_interval`.
     ///
     /// Beacon chain consensus looks up headers two intervals back, so beacon chain blocks within that
@@ -896,7 +896,7 @@ pub enum ClientDatabaseFormatError {
 struct ClientDatabaseInnerOptions {
     write_buffer_size: usize,
     block_confirmation_depth: BlockNumber,
-    shard_confirmation_depth: BlockNumber,
+    child_shard_reorg_window: BlockNumber,
     retarget_interval: BlockNumber,
     entropy_injection_interval: BlockNumber,
     entropy_injection_lookback_depth: NonZeroU8,
@@ -922,7 +922,7 @@ impl ClientDatabaseInnerOptions {
         let ClientDatabaseOptions {
             write_buffer_size,
             block_confirmation_depth,
-            shard_confirmation_depth,
+            child_shard_reorg_window,
             retarget_interval,
             entropy_injection_interval,
             entropy_injection_lookback_depth,
@@ -952,7 +952,7 @@ impl ClientDatabaseInnerOptions {
         Ok(Self {
             write_buffer_size,
             block_confirmation_depth,
-            shard_confirmation_depth,
+            child_shard_reorg_window,
             retarget_interval,
             entropy_injection_interval,
             entropy_injection_lookback_depth,
@@ -1011,7 +1011,7 @@ impl ClientDatabaseInnerOptions {
     ///         shard_rotation_delay + shard_rotation_interval - 1,
     ///     )
     /// shard segment roots included in beacon chain blocks:
-    ///     2 * block_confirmation_depth + shard_confirmation_depth - 2
+    ///     2 * block_confirmation_depth + child_shard_reorg_window - 2
     /// ```
     ///
     /// `block_confirmation_depth - 2` is the deepest block offset where a fork block can be
@@ -1043,7 +1043,7 @@ impl ClientDatabaseInnerOptions {
         );
         let shard_segment_roots_lookback_depth = block_confirmation_depth
             .saturating_mul(2)
-            .saturating_add(u64::from(self.shard_confirmation_depth))
+            .saturating_add(u64::from(self.child_shard_reorg_window))
             .saturating_sub(2);
 
         BlockNumber::from(header_lookback_depth.max(shard_segment_roots_lookback_depth))
@@ -1700,7 +1700,7 @@ where
         let ClientDatabaseOptions {
             write_buffer_size,
             block_confirmation_depth,
-            shard_confirmation_depth: _,
+            child_shard_reorg_window: _,
             retarget_interval: _,
             entropy_injection_interval: _,
             entropy_injection_lookback_depth: _,

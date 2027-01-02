@@ -102,7 +102,7 @@ where
             parent_header.prefix.number,
             parent_block_root,
             self.consensus_constants.block_confirmation_depth,
-            self.consensus_constants.shard_confirmation_depth,
+            self.consensus_constants.child_shard_reorg_window,
         )
         .map_err(BeaconChainBlockBuilderError::from)?;
 

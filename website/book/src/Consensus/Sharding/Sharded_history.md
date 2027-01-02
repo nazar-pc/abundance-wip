@@ -33,12 +33,12 @@ pieces.
 ## When the beacon chain confirms a segment
 
 The beacon chain block that includes a segment of a shard is the *base block* of that segment. The next
-`shard_confirmation_depth` beacon chain blocks are its *shard confirmation window*. If no block in the window shows that
+`child_shard_reorg_window` beacon chain blocks are its *child shard reorg window*. If no block in the window shows that
 the shard replaced the segment, the segment is confirmed by the beacon chain.
 
 Block `n` creates the super segment with the confirmed segments of base block
-`n - block_confirmation_depth - shard_confirmation_depth`. For example, with `block_confirmation_depth` of 5 and
-`shard_confirmation_depth` of 2:
+`n - block_confirmation_depth - child_shard_reorg_window`. For example, with `block_confirmation_depth` of 5 and
+`child_shard_reorg_window` of 2:
 
 ```d2
 ...@src/prelude
@@ -47,7 +47,7 @@ grid-rows: 1
 grid-gap: 20
 
 base: "n − 7\nbase\nblock"
-window: "Shard confirmation window" {
+window: "Child shard reorg window" {
   grid-rows: 1
   w1: "n − 6"
   w2: "n − 5"
@@ -137,10 +137,10 @@ beacon chain, and the beacon chain includes its root without noticing. There are
 farms of the next rotation correct it: honest farms don't build on invalid blocks. They extend the last valid block,
 their fork overtakes the invalid one, and the beacon chain sees another root for the same local segment index.
 
-So the wait has to span several rotations, with other farms in each of them. The planned `shard_confirmation_depth` of
+So the wait has to span several rotations, with other farms in each of them. The planned `child_shard_reorg_window` of
 1080 blocks is three times the `shard_rotation_interval` of 360 blocks. For an invalid segment to get into global
-history, the attacker has to stay ahead of honest farms in all of these rotations together.
-[How much space a leaf shard needs] shows how rare that is.
+history, the attacker has to stay ahead of honest farms in all of these rotations together. [How much space a leaf shard
+needs] shows how rare that is.
 
 [How much space a leaf shard needs]: ../Security.md#how-much-space-a-leaf-shard-needs
 

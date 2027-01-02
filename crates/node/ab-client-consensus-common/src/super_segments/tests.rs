@@ -10,7 +10,7 @@ use std::iter;
 use std::ops::Range;
 
 const BLOCK_CONFIRMATION_DEPTH: u64 = 5;
-const SHARD_CONFIRMATION_DEPTH: u64 = 2;
+const CHILD_SHARD_REORG_WINDOW: u64 = 2;
 
 /// Segment roots of shard `1` with `segment_indices`, `salt` makes them unique per chain
 fn shard_segment_roots(segment_indices: &[u64], salt: u8) -> Vec<ShardSegmentRoot> {
@@ -64,7 +64,7 @@ fn derive(chain: &MockBeaconChain, parent_number: u64) -> Option<(SuperSegmentRo
         parent_number,
         &parent_header.root(),
         BlockNumber::from(BLOCK_CONFIRMATION_DEPTH),
-        BlockNumber::from(SHARD_CONFIRMATION_DEPTH),
+        BlockNumber::from(CHILD_SHARD_REORG_WINDOW),
     )
     .unwrap()
     .map(|super_segment| {
@@ -128,7 +128,7 @@ fn check_beacon_chain_shard_segments(
         parent_root,
         shard_segments,
         BlockNumber::from(BLOCK_CONFIRMATION_DEPTH),
-        BlockNumber::from(SHARD_CONFIRMATION_DEPTH),
+        BlockNumber::from(CHILD_SHARD_REORG_WINDOW),
     ) {
         Ok(()) => None,
         Err(CheckBeaconChainShardSegmentsError::ShardSegmentAlreadyConfirmed {

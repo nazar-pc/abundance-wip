@@ -140,13 +140,13 @@ A short definition of each term, with a link to the page that explains it.
 
 - **Base block:** the beacon chain block that first includes a segment of a shard ([Sharded history]).
 - **Child shard, parent shard:** a shard directly below or above another one ([Shard hierarchy]).
+- **Child shard reorg window:** the beacon chain blocks after a base block in which a shard can still replace its blocks
+  and segments ([Sharded history]).
 - **Intermediate shard:** a shard below the beacon chain that collects the blocks of its leaf shards
   ([Shard hierarchy]).
 - **Leaf shard:** a shard at the lowest level, the only kind with transactions ([Shard hierarchy]).
 - **Phantom shard:** a shard index that no block can have ([Phantom shards]).
 - **Shard:** any chain of the hierarchy ([Sharding]).
-- **Shard confirmation window:** the blocks after a base block in which a shard can still replace its segments
-  ([Sharded history]).
 - **Shard membership commitment:** a secret value that a farm reveals in its solutions, a new one for each rotation.
   Together with shard membership entropy, it decides the shard of the farm ([Farm commitments]).
 - **Shard membership entropy:** the random value that all farms share in a rotation ([Shard assignment]).

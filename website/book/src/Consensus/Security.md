@@ -514,7 +514,7 @@ of the community, and this is the space to plan with. An increase stays in place
 
 A majority in a leaf shard lasts for one rotation. It can replace blocks that the shard has already confirmed itself. To
 get a wrong segment into global history, its fork also has to stay ahead until the beacon chain confirms the segment.
-The planned `shard_confirmation_depth` spans three rotations, each with other farms.
+The planned `child_shard_reorg_window` spans three rotations, each with other farms.
 
 [Shard assignment]: Sharding/Shard_assignment.md
 
@@ -540,7 +540,7 @@ same number of farms.
 The honest share matters most. At 70%, allowing one failure in 100 years instead of 1000 takes 260 farms instead of 290,
 and 64 leaf shards instead of 1024 take 250.
 
-For the fork that has to stay ahead for the whole `shard_confirmation_depth`, the attacker's share is the average of its
+For the fork that has to stay ahead for the whole `child_shard_reorg_window`, the attacker's share is the average of its
 shares in all rotations, and the number of blocks of both sides is random too. With 70% honest space and 290 farms per
 leaf shard, this succeeds less than once in 1000 years over two rotations, and less than once in a million years over
 three.

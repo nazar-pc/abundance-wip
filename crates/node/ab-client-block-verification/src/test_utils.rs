@@ -60,7 +60,7 @@ use triomphe::Arc;
 
 pub(crate) const CONSENSUS_CONSTANTS: ConsensusConstants = ConsensusConstants {
     block_confirmation_depth: BlockNumber::from(5),
-    shard_confirmation_depth: BlockNumber::from(2),
+    child_shard_reorg_window: BlockNumber::from(2),
     block_authoring_delay: SlotNumber::from(4),
     pot: PotConsensusConstants {
         entropy_injection_interval: BlockNumber::from(20),
@@ -618,7 +618,7 @@ impl TestBeaconChain {
             self.chain.best_header().header().prefix.number,
             &self.chain.best_root(),
             CONSENSUS_CONSTANTS.block_confirmation_depth,
-            CONSENSUS_CONSTANTS.shard_confirmation_depth,
+            CONSENSUS_CONSTANTS.child_shard_reorg_window,
         )
         .unwrap();
         self.chain.add_block(block, maybe_super_segment.as_ref());

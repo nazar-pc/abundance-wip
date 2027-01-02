@@ -58,8 +58,8 @@ one first. They all agree again once a new block makes one of the chains heavier
 >
 > The rule is the same on all chains. A parent shard also applies it to the block headers of its child shards, so it
 > agrees with the nodes of a child shard on the best chain there. It can see much deeper forks than these nodes accept,
-> because the beacon chain waits `shard_confirmation_depth` blocks for a shard to replace its blocks. On forks that deep,
-> blocks with the same block number can have different weights, so the longest chain may not be the heaviest one.
+> because the beacon chain waits `child_shard_reorg_window` blocks for a shard to replace its blocks. On forks that
+> deep, blocks with the same block number can have different weights, so the longest chain may not be the heaviest one.
 
 ## The confirmation depth
 
@@ -139,7 +139,7 @@ all blocks at or below the archiving point that are not on its chain, together w
 > **With shards**
 >
 > An intermediate or leaf shard confirms its blocks at `block_confirmation_depth` from its own point of view. The
-> beacon chain adds their segments to global history only `shard_confirmation_depth` beacon chain blocks after the
+> beacon chain adds their segments to global history only `child_shard_reorg_window` beacon chain blocks after the
 > beacon chain block that includes them is confirmed. See [Sharded history].
 
 [Sharded history]: ../Sharding/Sharded_history.md

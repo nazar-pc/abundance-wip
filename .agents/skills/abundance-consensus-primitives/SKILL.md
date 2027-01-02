@@ -190,10 +190,11 @@ Optimizations of the GPU implementation that were tried in the CPU one (`ab-proo
 - Definitions and terminology of the book's consensus overview apply to code too: "confirmed", never "final" or
   "finalized" (code under `subspace/` and blog posts are left as is), "block number" for height only, `block_offset`
   and `fork_offset`, "next best block", not "next block".
-- Confirmation-related constants are `*_confirmation_depth` (`block_confirmation_depth`, `shard_confirmation_depth`, and
-  `soft_confirmation_depth` on the database side, which only controls when blocks are written to disk). The database and
-  other client crates take the individual values they need instead of the whole `ConsensusConstants`, to make mocking
-  easier and keep arguments minimal.
+- Depths at which a chain confirms its own blocks are `*_confirmation_depth` (`block_confirmation_depth`, and
+  `soft_confirmation_depth` on the database side, which only controls when blocks are written to disk).
+  `child_shard_reorg_window` is how long the beacon chain waits for a shard to replace its blocks and segments. The
+  database and other client crates take the individual values they need instead of the whole `ConsensusConstants`, to
+  make mocking easier and keep arguments minimal.
 - `ConsensusConstants` is for parameters that never change on a chain. The maximum block size is expected to rise over
   time, so it belongs to chain state, which doesn't exist yet. Don't move it into `ConsensusConstants`.
 - The book's `Consensus/Parameters.md` has all planned values and how they depend on each other. The reasoning behind the

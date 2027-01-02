@@ -64,7 +64,7 @@ super_segment -> pieces -> plots
 3. Once the leaf shard confirms the block, it archives it into a segment of its own. The root of the segment goes into a
    later leaf shard block, and up to the beacon chain the same way.
 4. The beacon chain waits until the segment is unlikely to be replaced,
-   `shard_confirmation_depth + block_confirmation_depth` blocks, and adds it to a super segment. Now its pieces have a
+   `child_shard_reorg_window + block_confirmation_depth` blocks, and adds it to a super segment. Now its pieces have a
    place in the global history (see [Sharded history]).
 5. Farms of all shards store pieces of the segment when they plot or replot sectors.
 

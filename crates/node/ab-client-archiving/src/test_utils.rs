@@ -436,7 +436,7 @@ where
 pub(crate) fn consensus_constants(block_confirmation_depth: BlockNumber) -> ConsensusConstants {
     ConsensusConstants {
         block_confirmation_depth,
-        shard_confirmation_depth: BlockNumber::from(2),
+        child_shard_reorg_window: BlockNumber::from(2),
         block_authoring_delay: SlotNumber::from(4),
         pot: PotConsensusConstants {
             entropy_injection_interval: BlockNumber::from(50),

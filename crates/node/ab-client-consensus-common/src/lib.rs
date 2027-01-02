@@ -34,7 +34,7 @@ pub struct ConsensusConstants {
     /// up to it are the same on every chain that can still be extended. This is why they can
     /// be referenced by block number alone.
     ///
-    /// With `block_confirmation_depth = 5` and `shard_confirmation_depth = 2`:
+    /// With `block_confirmation_depth = 5` and `child_shard_reorg_window = 2`:
     ///
     /// ```text
     /// block number
@@ -50,21 +50,21 @@ pub struct ConsensusConstants {
     /// `ab-client-database`.
     ///
     /// This is from the perspective of the individual shard, with additional confirmation on the
-    /// beacon chain required for intermediate and leaf shards (see `shard_confirmation_depth`).
+    /// beacon chain required for intermediate and leaf shards (see `child_shard_reorg_window`).
     pub block_confirmation_depth: BlockNumber,
-    /// Depth on the beacon chain in addition to `block_confirmation_depth` after intermediate or
-    /// leaf shard information on the beacon chain is confirmed and corresponding segment roots
-    /// become a part of the super segment.
+    /// Number of beacon chain blocks in which an intermediate or leaf shard can still replace its
+    /// blocks and segments that the beacon chain includes.
     ///
-    /// Segment roots included in the beacon chain block at
-    /// `n - block_confirmation_depth - shard_confirmation_depth` become a part of the super
-    /// segment of block `n` unless later beacon chain blocks up to `n - block_confirmation_depth`
-    /// show that their shard replaced them (see the diagram on `block_confirmation_depth`).
+    /// It comes in addition to `block_confirmation_depth`: segment roots included in the beacon
+    /// chain block at `n - block_confirmation_depth - child_shard_reorg_window` become a part of
+    /// the super segment of block `n` unless later beacon chain blocks up to
+    /// `n - block_confirmation_depth` show that their shard replaced them (see the diagram on
+    /// `block_confirmation_depth`).
     ///
     /// This is separate from the block confirmation on the corresponding shard itself, which
     /// happens much sooner (see `block_confirmation_depth`), but can't be immediately trusted by
     /// the beacon chain.
-    pub shard_confirmation_depth: BlockNumber,
+    pub child_shard_reorg_window: BlockNumber,
     /// Number of slots between slot arrival and when the corresponding block can be produced
     pub block_authoring_delay: SlotNumber,
     /// Proof-of-time consensus constants
