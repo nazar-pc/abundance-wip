@@ -216,12 +216,14 @@ jobs:
           echo "RUSTFLAGS=${RUSTFLAGS} ${LINKER_FLAGS}" >> $GITHUB_ENV
         if: runner.os == 'Linux'
 
+      # TODO: This is a fork, use the same version of the action as for other tools once upstream supports `mold` 3.2.0
+      #  on `aarch64` Windows
       - &install-mold-linker-step
         name: Install mold
-        uses: *install-action
+        uses: nazar-pc/install-action@87d488877c0f6f723186b1fb00ae41b8c7745fc1
         with:
           tool: mold
-        if: runner.os == 'macOS' || matrix.platform.name == 'windows-x86_64'
+        if: runner.os == 'macOS' || runner.os == 'Windows'
 
       # Use mold linker for shorter build times
       - &mold-linker-step
@@ -240,16 +242,7 @@ jobs:
             LINKER_FLAGS="-C linker=mold-link.exe"
           fi
           echo "RUSTFLAGS=${RUSTFLAGS} ${LINKER_FLAGS}" >> $GITHUB_ENV
-        if: runner.os == 'macOS' || matrix.platform.name == 'windows-x86_64'
-
-      # Use LLD linker for shorter build times
-      # TODO: mold 3.1.0 doesn't support `aarch64` on Windows, use it there too once a newer version is released
-      - &lld-linker-step
-        name: Use LLD linker on Windows
-        shell: bash
-        run: |
-          echo "RUSTFLAGS=${RUSTFLAGS} -C linker=rust-lld" >> $GITHUB_ENV
-        if: matrix.platform.name == 'windows-aarch64'
+        if: runner.os == 'macOS' || runner.os == 'Windows'
 
       # Clang compiles C code for all RISC-V targets. They are linked with Wild like all Linux
       # targets, see `Use Wild linker on Linux`.
@@ -520,7 +513,6 @@ jobs:
       - *wild-linker-step
       - *install-mold-linker-step
       - *mold-linker-step
-      - *lld-linker-step
       - *riscv-support-step
       - *target-setup-step
 
@@ -990,7 +982,6 @@ jobs:
       - *wild-linker-step
       - *install-mold-linker-step
       - *mold-linker-step
-      - *lld-linker-step
       - *riscv-support-step
       - *target-setup-step
 
