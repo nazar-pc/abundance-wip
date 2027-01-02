@@ -224,9 +224,11 @@ merged:
    - `update_best_block()` has to be called every time the best beacon chain block changes and when a shard is opened. It
      makes the highest block that is valid with all its ancestors the best one, also on a fork.
    - **Decided** (2027-01-02, expected by the maintainer): a longer valid fork becomes the best chain right away, not only
-     with its next block, so nobody produces on a shorter chain in the meantime. Without an attacker, this was needed
-     once in 370 simulated days of a node with 2 to 3 s of delay. With an attacker that has 30% of the space and does
-     selfish mining on the beacon chain, 2 to 5 times a day for each shard, for about 10 s (`simulations/shard_forks.py`).
+     with its next block, so nobody produces on a shorter chain in the meantime. Without an attacker, a node never needed
+     this in 520 simulated days with 2 s of delay, and about once in 25 days with 3 s. With an attacker that has 30% of
+     the space and does selfish mining on the beacon chain, 2 to 5 times a day for each shard, for about 10 s
+     (`simulations/shard_forks.py`). It doesn't take a beacon chain that switches back and forth: often the fork was an
+     ordinary one that stayed valid while blocks of the best chain didn't.
    - A block can be valid on a beacon chain fork where its parent isn't: the referenced block can be too recent for the
      parent, but not for the later slot of the block. So if the parent of a block isn't on the best chain of the shard,
      its ancestors are checked too, down to the best chain.
