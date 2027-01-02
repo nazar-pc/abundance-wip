@@ -222,9 +222,14 @@ merged:
      `update_best_block()` also takes, so no change of the beacon chain can be missed. Expensive checks must stay in
      concurrent verification only, it exists so that blocks are verified in parallel.
    - `update_best_block()` has to be called every time the best beacon chain block changes and when a shard is opened. It
-     goes back to the last valid block. It never goes forward, the next block on top does that.
-   - The database doesn't know which blocks are invalid. So if the parent of a block isn't on the best chain of the
-     shard, its ancestors are checked too, down to the best chain.
+     makes the highest block that is valid with all its ancestors the best one, also on a fork.
+   - **Decided** (2027-01-02, expected by the maintainer): a longer valid fork becomes the best chain right away, not only
+     with its next block, so nobody produces on a shorter chain in the meantime. Without an attacker, this was needed
+     once in 370 simulated days of a node with 2 to 3 s of delay. With an attacker that has 30% of the space and does
+     selfish mining on the beacon chain, 2 to 5 times a day for each shard, for about 10 s (`simulations/shard_forks.py`).
+   - A block can be valid on a beacon chain fork where its parent isn't: the referenced block can be too recent for the
+     parent, but not for the later slot of the block. So if the parent of a block isn't on the best chain of the shard,
+     its ancestors are checked too, down to the best chain.
    - The archiver catches up if the best block went back before it was initialized.
    - Not done yet, needed for running a shard (step 6): after a restart, load Proof-of-Time outputs from stored beacon
      chain block bodies into `PotVerifier`, from the slot of the oldest shard block that isn't final on. Otherwise,
