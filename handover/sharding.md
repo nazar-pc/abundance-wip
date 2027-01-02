@@ -247,21 +247,19 @@ one that adds a shard don't know the shard yet. So the first shard block needs 2
 Producers reference the block at depth 3, or the one that the parent references if that is more recent, as long as its
 depth is at least 2. The latter also helps after beacon chain reorgs.
 
-A shard block that is already confirmed on its shard can still become invalid in a very deep beacon chain reorg. The
-shard can't continue then and has to be synced again, like a chain that followed an abandoned fork for too long.
-Shards and the beacon chain have about the same pace, so this takes a beacon chain reorg of nearly
-`block_confirmation_depth` blocks, or a shard that was much faster than the beacon chain. **Decided** to only leave a
-`TODO` for it (in part 2 or 3), a similar recovery mechanism will probably be needed for other cases too.
-
-**Decided** (2027-01-02): this replaces the `TODO` above. All nodes of the shard would be stuck at the same time, and there would
+A very deep beacon chain reorg must not make blocks invalid that a shard has confirmed already.
+**Decided** (2027-01-02): all nodes of the shard would be stuck at the same time, and there would
 be nobody to sync from. With a depth of 200 blocks on all chains, an attacker with 30% of the space that tries all the time
 gets one given shard stuck about once in 8000 years, but one of 1000 shards about once in 60 years
 (`simulations/shard_finality.py`). Instead, shards confirm blocks at `child_shard_block_confirmation_depth` (300), and the
 reference of block `n` must be at least 206 beacon chain blocks after the one of block `n - 299`. Then every beacon chain
 block that a confirmed shard block depends on is confirmed too.
 
-- The book part is on `claude/shard-confirmation-depth`, in review. The code is not written yet: the constants, the check in
-  verification, and a confirmation depth for each database instance and archiver instead of one for all.
+- The book part is on `claude/shard-confirmation-depth`, which also renames `shard_confirmation_depth` to
+  `child_shard_reorg_window`. The code is on `claude/child-shard-block-confirmation`, on top of it and of the import branch:
+  `check_beacon_chain_advance()`, and database instances of shards with their own depth. Both are in review.
+- The minimum size of a shard's database grows from 6.0 to 7.5 GiB with the planned values, blocks of 5 MiB and history of
+  1,000,000 segments.
 - Rejected: refusing such beacon chain reorgs, since nodes only know some shards and would end up on different beacon
   chains. More complex: going back locally, which needs to undo segments too.
 
