@@ -449,6 +449,7 @@ where
             super_segment_headers_cache,
             shard_max_local_segment_indices,
             page_group_size,
+            block_confirmation_depth: options.block_confirmation_depth,
             maybe_base_page_group_index: maybe_base_page_offset
                 .map(|base_page_offset| base_page_offset / page_group_size),
             // After opening, all blocks in memory are already written

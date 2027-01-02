@@ -31,7 +31,7 @@
 //!
 //! The first permanent storage item of the beacon chain after the header holds the chain parameters
 //! of the database: the root of the genesis block of the beacon chain and the block confirmation
-//! depth, which must stay the same (see [`ClientDatabaseOptions`]). [`ClientDatabase::open()`]
+//! depths, which must stay the same (see [`ClientDatabaseOptions`]). [`ClientDatabase::open()`]
 //! writes them when the database doesn't have them, and otherwise refuses to open the database with
 //! other values before anything else is replayed. Other shards store none (see [Shards](#shards)).
 //!
@@ -382,7 +382,8 @@ pub struct ClientDatabaseOptions<GBB, StorageBackend> {
     ///
     /// The recommended value is 5.
     pub write_buffer_size: usize = 5,
-    /// Block confirmation depth, the value of `ConsensusConstants::block_confirmation_depth`.
+    /// Block confirmation depth of the beacon chain, the value of
+    /// `ConsensusConstants::block_confirmation_depth`.
     ///
     /// Fork blocks are only accepted above block offset `block_confirmation_depth - 1` from the
     /// best block, other blocks at that block offset are pruned with their descendants, and blocks
@@ -392,6 +393,12 @@ pub struct ClientDatabaseOptions<GBB, StorageBackend> {
     /// Must be at least 2. The database records it when it is opened for the first time and is not
     /// opened with another value after that.
     pub block_confirmation_depth: BlockNumber,
+    /// Block confirmation depth of intermediate and leaf shards, the value of
+    /// `ConsensusConstants::child_shard_block_confirmation_depth`.
+    ///
+    /// Their database instances use it in place of `block_confirmation_depth`, everything described
+    /// with `block_confirmation_depth` applies to it there.
+    pub child_shard_block_confirmation_depth: BlockNumber,
     /// Child shard reorg window, the value of `ConsensusConstants::child_shard_reorg_window`.
     ///
     /// The beacon chain looks up segment roots of other shards in its blocks that deep, so blocks
@@ -776,6 +783,17 @@ pub enum ClientDatabaseError {
         /// Block confirmation depth stored in the database
         stored: BlockNumber,
     },
+    /// Database was opened with another block confirmation depth of child shards before
+    #[error(
+        "Database was opened with block confirmation depth {stored} of child shards before, \
+        expected {expected}"
+    )]
+    ChildShardBlockConfirmationDepthMismatch {
+        /// [`ClientDatabaseOptions::child_shard_block_confirmation_depth`]
+        expected: BlockNumber,
+        /// Block confirmation depth of child shards stored in the database
+        stored: BlockNumber,
+    },
     /// Failed to write the chain parameters of the database that doesn't have them
     #[error("Failed to write chain parameters: {error}")]
     FailedToWriteChainParameters {
@@ -895,7 +913,9 @@ pub enum ClientDatabaseFormatError {
 #[derive(Debug, Clone)]
 struct ClientDatabaseInnerOptions {
     write_buffer_size: usize,
+    /// The one of the shard that the database instance stores
     block_confirmation_depth: BlockNumber,
+    child_shard_block_confirmation_depth: BlockNumber,
     child_shard_reorg_window: BlockNumber,
     retarget_interval: BlockNumber,
     entropy_injection_interval: BlockNumber,
@@ -922,6 +942,7 @@ impl ClientDatabaseInnerOptions {
         let ClientDatabaseOptions {
             write_buffer_size,
             block_confirmation_depth,
+            child_shard_block_confirmation_depth,
             child_shard_reorg_window,
             retarget_interval,
             entropy_injection_interval,
@@ -941,17 +962,23 @@ impl ClientDatabaseInnerOptions {
             storage_backend: _,
         } = *options;
 
-        if block_confirmation_depth < BlockNumber::from(2) {
-            return Err(ClientDatabaseError::InvalidBlockConfirmationDepth);
-        }
+        for block_confirmation_depth in [
+            block_confirmation_depth,
+            child_shard_block_confirmation_depth,
+        ] {
+            if block_confirmation_depth < BlockNumber::from(2) {
+                return Err(ClientDatabaseError::InvalidBlockConfirmationDepth);
+            }
 
-        if soft_confirmation_depth >= block_confirmation_depth {
-            return Err(ClientDatabaseError::InvalidSoftConfirmationDepth);
+            if soft_confirmation_depth >= block_confirmation_depth {
+                return Err(ClientDatabaseError::InvalidSoftConfirmationDepth);
+            }
         }
 
         Ok(Self {
             write_buffer_size,
             block_confirmation_depth,
+            child_shard_block_confirmation_depth,
             child_shard_reorg_window,
             retarget_interval,
             entropy_injection_interval,
@@ -997,9 +1024,14 @@ impl ClientDatabaseInnerOptions {
     /// The deepest block offset from the best block at which consensus looks up blocks of a shard
     /// of `shard_kind`.
     ///
-    /// Intermediate and leaf shards look up blocks down to `block_confirmation_depth`, where blocks
-    /// are confirmed. Retarget, entropy injection and shard rotation use parameters that only
-    /// beacon chain headers carry.
+    /// Intermediate and leaf shards look up two blocks:
+    /// * the block that a new best block confirms, at block offset `block_confirmation_depth`
+    /// * the block `block_confirmation_depth - 1` blocks before the one that is being verified,
+    ///   which is at most at block offset `block_confirmation_depth - 2`, where the deepest fork
+    ///   block can be imported
+    ///
+    /// Retarget, entropy injection and shard rotation use parameters that only beacon chain headers
+    /// carry.
     ///
     /// The beacon chain looks up headers, and shard segment roots that its blocks include:
     ///
@@ -1019,7 +1051,12 @@ impl ClientDatabaseInnerOptions {
     /// least `block_confirmation_depth`, since `block_confirmation_depth` is at least 2.
     fn lookback_depth(&self, shard_kind: RealShardKind) -> BlockNumber {
         if shard_kind != RealShardKind::BeaconChain {
-            return self.block_confirmation_depth;
+            let block_confirmation_depth = u64::from(self.block_confirmation_depth);
+
+            return BlockNumber::from(
+                block_confirmation_depth
+                    .max(block_confirmation_depth.saturating_mul(2).saturating_sub(3)),
+            );
         }
 
         // Saturating math keeps everything when values are too large, like a retention horizon
@@ -1615,8 +1652,7 @@ where
         let Some(SuperSegmentsToWrite {
             shard_max_local_segment_indices,
             super_segment_headers,
-        }) = state
-            .add_super_segments(super_segments, self.inner.options.block_confirmation_depth)?
+        }) = state.add_super_segments(super_segments)?
         else {
             return Ok(false);
         };
@@ -1713,6 +1749,7 @@ where
         let ClientDatabaseOptions {
             write_buffer_size,
             block_confirmation_depth,
+            child_shard_block_confirmation_depth,
             child_shard_reorg_window: _,
             retarget_interval: _,
             entropy_injection_interval: _,
@@ -1754,6 +1791,7 @@ where
         let chain_parameters = StorageItemPermanentChainParameters {
             genesis_root: *genesis_block.header().header().root(),
             block_confirmation_depth,
+            child_shard_block_confirmation_depth,
         };
         let mut replay = Replay::new(
             &inner_options,
@@ -1794,7 +1832,6 @@ where
 
         let worker = ClientDatabaseWorker::new(
             storage_backend_adapter,
-            inner_options.block_confirmation_depth,
             InstanceState::BeaconChain(Arc::clone(&state)),
             logs,
             task_receiver,
@@ -1900,6 +1937,7 @@ where
             genesis_block_builder,
         } = options;
         let inner_options = ClientDatabaseInnerOptions {
+            block_confirmation_depth: self.inner.options.child_shard_block_confirmation_depth,
             max_block_size,
             ..self.inner.options.clone()
         };

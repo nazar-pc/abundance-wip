@@ -731,6 +731,7 @@ pub(crate) static CHAIN_PARAMETERS: LazyLock<StorageItemPermanentChainParameters
     LazyLock::new(|| StorageItemPermanentChainParameters {
         genesis_root: *genesis_block_builder().block.header.root(),
         block_confirmation_depth: BLOCK_CONFIRMATION_DEPTH,
+        child_shard_block_confirmation_depth: BLOCK_CONFIRMATION_DEPTH,
     });
 
 pub(crate) type DatabaseOptions<StorageBackend = MemoryStorageBackend> =
@@ -746,6 +747,7 @@ where
     ClientDatabaseOptions {
         write_buffer_size: 0,
         block_confirmation_depth: BLOCK_CONFIRMATION_DEPTH,
+        child_shard_block_confirmation_depth: BLOCK_CONFIRMATION_DEPTH,
         child_shard_reorg_window: BlockNumber::from(2),
         retarget_interval: BlockNumber::from(3),
         entropy_injection_interval: BlockNumber::from(2),
@@ -810,6 +812,7 @@ pub(crate) fn reopen(database: Database, storage_backend: &MemoryStorageBackend)
     let ClientDatabaseInnerOptions {
         write_buffer_size,
         block_confirmation_depth,
+        child_shard_block_confirmation_depth,
         child_shard_reorg_window,
         retarget_interval,
         entropy_injection_interval,
@@ -831,6 +834,7 @@ pub(crate) fn reopen(database: Database, storage_backend: &MemoryStorageBackend)
     open_database_with_options(DatabaseOptions {
         write_buffer_size,
         block_confirmation_depth,
+        child_shard_block_confirmation_depth,
         child_shard_reorg_window,
         retarget_interval,
         entropy_injection_interval,

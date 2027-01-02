@@ -1,13 +1,15 @@
 //! Database instances of shards on the storage backend of the beacon chain
 
 use crate::test_utils::{
-    Fault, MemoryStorageBackend, PAGE_GROUP_SIZE, block_on, database_options,
+    DatabaseOptions, Fault, MemoryStorageBackend, PAGE_GROUP_SIZE, block_on, database_options,
     intermediate_shard_block, intermediate_shard_options, leaf_shard_block, num_min_page_groups,
-    open_database, open_database_with_closed_shards, open_intermediate_shard, open_leaf_shard,
-    persist_chain_with, run_workers, segment_header,
+    open_database, open_database_with_closed_shards, open_database_with_options,
+    open_intermediate_shard, open_leaf_shard, persist_chain_with, persist_owned_block, run_workers,
+    segment_header,
 };
 use crate::{ClientDatabase, ClientDatabaseError};
-use ab_client_api::{BlockDetails, ChainInfo, ChainInfoWrite};
+use ab_client_api::{BlockDetails, ChainInfo, ChainInfoWrite, PersistBlockError};
+use ab_core_primitives::block::BlockNumber;
 use ab_core_primitives::block::header::owned::GenericOwnedBlockHeader;
 use ab_core_primitives::block::owned::{
     GenericOwnedBlock, OwnedBeaconChainBlock, OwnedIntermediateShardBlock, OwnedLeafShardBlock,
@@ -429,4 +431,45 @@ fn write_left_in_the_channel_of_a_dropped_shard_is_written_before_another_shard_
 
     let intermediate_shard = open_intermediate_shard(&database, shard_index).unwrap();
     assert_eq!(best_number(&intermediate_shard), 7);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Opening shards is safe code, too slow under Miri")]
+fn shards_have_their_own_block_confirmation_depth() {
+    // Blocks are confirmed at block offset 5 on the beacon chain and at block offset 8 on shards
+    let storage_backend = storage_backend_with_room_for(2, 0);
+    let database = open_database_with_options(DatabaseOptions {
+        child_shard_block_confirmation_depth: BlockNumber::from(8),
+        ..database_options(&storage_backend)
+    })
+    .unwrap();
+    let shard_index = shard(1);
+    let intermediate_shard = open_intermediate_shard(&database, shard_index).unwrap();
+    persist_intermediate_shard_chain(&intermediate_shard, shard_index, 1..=10, 0);
+
+    let best_root = intermediate_shard.best_root();
+    let header = |number: u64| {
+        intermediate_shard
+            .ancestor_header(BlockNumber::from(number), &best_root)
+            .unwrap()
+    };
+    let has_details = |number: u64| {
+        intermediate_shard
+            .header_with_details(&header(number).root())
+            .is_some()
+    };
+    assert!(!has_details(2));
+    assert!(has_details(3));
+
+    let persist_fork = |number: u64| {
+        persist_owned_block(
+            &intermediate_shard,
+            intermediate_shard_block(shard_index, number, *header(number - 1).root(), 1),
+        )
+    };
+    assert_matches!(
+        persist_fork(3),
+        Err(PersistBlockError::OutsideAcceptableRange)
+    );
+    persist_fork(4).unwrap();
 }

@@ -46,6 +46,8 @@ where
     pub(crate) mut(self) shard_max_local_segment_indices: ShardMaxLocalSegmentIndices,
     /// The number of pages in a page group
     page_group_size: u32,
+    /// Block confirmation depth of the chain the database instance stores
+    block_confirmation_depth: BlockNumber,
     /// Page group of the base block last sent to the worker. After opening, the page group of the
     /// base block recorded in the accepted temporary page group header, `None` if it records none.
     maybe_base_page_group_index: Option<u32>,
@@ -117,7 +119,7 @@ where
         );
         self.block_tree
             .drop_blocks_below(blocks_horizon.min(segments_horizon));
-        let maybe_new_base = self.new_base(options.block_confirmation_depth);
+        let maybe_new_base = self.new_base();
 
         let blocks_to_write = self.block_tree.start_writing_blocks(writing_depth);
         for block_to_write in &blocks_to_write {
@@ -169,7 +171,7 @@ where
     /// block number. A confirmed block was sent to the worker already, and no new block appears at
     /// its number. So an entry written at a confirmed block number at or above the base block's
     /// number was written after the base block. Only the other entries are written again.
-    pub(crate) fn new_base(&mut self, block_confirmation_depth: BlockNumber) -> Option<NewBase> {
+    pub(crate) fn new_base(&mut self) -> Option<NewBase> {
         let base_block = self.block_tree.oldest_block()?;
         let base_number = base_block.header().header().prefix.number;
         let FullBlock::Persisted {
@@ -184,7 +186,9 @@ where
         }
         self.maybe_base_page_group_index = Some(base_page_group_index);
 
-        let maybe_confirmed_number = self.block_tree.confirmed_number(block_confirmation_depth);
+        let maybe_confirmed_number = self
+            .block_tree
+            .confirmed_number(self.block_confirmation_depth);
 
         Some(NewBase {
             segments: StorageItemTemporarySegments {
@@ -211,13 +215,12 @@ where
         block_root: &BlockRoot,
         block_number: BlockNumber,
         write_location: WriteLocation,
-        block_confirmation_depth: BlockNumber,
     ) {
         self.block_tree.persist_written_block(
             block_root,
             block_number,
             write_location,
-            block_confirmation_depth,
+            self.block_confirmation_depth,
         );
     }
 
@@ -252,7 +255,6 @@ where
     pub(crate) fn add_super_segments(
         &mut self,
         super_segments: &[SuperSegment],
-        block_confirmation_depth: BlockNumber,
     ) -> Result<Option<SuperSegmentsToWrite>, PersistSuperSegmentsError> {
         let super_segment_headers = self
             .super_segment_headers_cache
@@ -270,7 +272,9 @@ where
             return Ok(None);
         };
 
-        let maybe_confirmed_number = self.block_tree.confirmed_number(block_confirmation_depth);
+        let maybe_confirmed_number = self
+            .block_tree
+            .confirmed_number(self.block_confirmation_depth);
         // Super segments that were already present are skipped
         let shard_max_local_segment_indices =
             self.shard_max_local_segment_indices.add_super_segments(

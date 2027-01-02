@@ -366,6 +366,7 @@ fn open_rejects_page_group_size_exceeding_buffer_capacity() {
     let result = block_on(ClientDatabase::<OwnedBeaconChainBlock, _>::open(
         ClientDatabaseOptions {
             block_confirmation_depth: BlockNumber::from(5),
+            child_shard_block_confirmation_depth: BlockNumber::from(5),
             child_shard_reorg_window: BlockNumber::ONE,
             retarget_interval: BlockNumber::ONE,
             entropy_injection_interval: BlockNumber::ONE,

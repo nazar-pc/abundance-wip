@@ -156,7 +156,6 @@ async fn update_state_after_writes<Block, StorageBackend>(
     num_freed_orphaned_pages: u64,
     blocks_in_flight: &mut Vec<BlockInFlight>,
     storage_backend_adapter: &StorageBackendAdapter<StorageBackend>,
-    block_confirmation_depth: BlockNumber,
 ) where
     Block: GenericOwnedBlock,
     StorageBackend: ClientDatabaseStorageBackend,
@@ -172,7 +171,6 @@ async fn update_state_after_writes<Block, StorageBackend>(
             &block_in_flight.root,
             block_in_flight.number,
             block_in_flight.write_location,
-            block_confirmation_depth,
         );
         false
     });
@@ -254,7 +252,6 @@ impl OpenInstance {
     async fn persist_written_blocks<StorageBackend>(
         &mut self,
         storage_backend_adapter: &StorageBackendAdapter<StorageBackend>,
-        block_confirmation_depth: BlockNumber,
     ) where
         StorageBackend: ClientDatabaseStorageBackend,
     {
@@ -275,7 +272,6 @@ impl OpenInstance {
                     num_freed_orphaned_pages,
                     &mut self.blocks_in_flight,
                     storage_backend_adapter,
-                    block_confirmation_depth,
                 )
                 .await;
             }
@@ -285,7 +281,6 @@ impl OpenInstance {
                     num_freed_orphaned_pages,
                     &mut self.blocks_in_flight,
                     storage_backend_adapter,
-                    block_confirmation_depth,
                 )
                 .await;
             }
@@ -295,7 +290,6 @@ impl OpenInstance {
                     num_freed_orphaned_pages,
                     &mut self.blocks_in_flight,
                     storage_backend_adapter,
-                    block_confirmation_depth,
                 )
                 .await;
             }
@@ -329,7 +323,6 @@ pub enum ClientDatabaseWorkerError {
 #[must_use = "Nothing is written to the database unless its worker is running"]
 pub struct ClientDatabaseWorker<StorageBackend> {
     storage_backend_adapter: StorageBackendAdapter<StorageBackend>,
-    block_confirmation_depth: BlockNumber,
     instances: Vec<Instance>,
     /// Index of the instance whose channel is polled first. It follows the instance of the last
     /// task, so instances take turns.
@@ -345,7 +338,6 @@ where
     /// groups of its minimum size.
     pub(crate) fn new(
         storage_backend_adapter: StorageBackendAdapter<StorageBackend>,
-        block_confirmation_depth: BlockNumber,
         state: InstanceState,
         logs: Logs,
         task_receiver: mpsc::Receiver<Task>,
@@ -353,7 +345,6 @@ where
     ) -> Self {
         Self {
             storage_backend_adapter,
-            block_confirmation_depth,
             instances: vec![Instance {
                 shard_index: ShardIndex::BEACON_CHAIN,
                 task_receiver,
@@ -769,10 +760,7 @@ where
     async fn persist_written_blocks(&mut self) {
         for instance in self.instances.iter_mut().filter_map(Instance::open_mut) {
             instance
-                .persist_written_blocks(
-                    &self.storage_backend_adapter,
-                    self.block_confirmation_depth,
-                )
+                .persist_written_blocks(&self.storage_backend_adapter)
                 .await;
         }
     }

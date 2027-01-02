@@ -2616,6 +2616,7 @@ fn retention_depth_covers_lookups_of_consensus_and_reopen_slack() {
         let options = ClientDatabaseInnerOptions {
             write_buffer_size,
             block_confirmation_depth: BlockNumber::from(5),
+            child_shard_block_confirmation_depth: BlockNumber::from(6),
             child_shard_reorg_window: BlockNumber::from(child_shard_reorg_window),
             retarget_interval: BlockNumber::from(retarget_interval),
             entropy_injection_interval: BlockNumber::from(entropy_injection_interval),
@@ -2635,9 +2636,10 @@ fn retention_depth_covers_lookups_of_consensus_and_reopen_slack() {
         };
 
         for shard_kind in [RealShardKind::IntermediateShard, RealShardKind::LeafShard] {
+            // `2 * 5 - 3`, with the block confirmation depth of the database instance
             assert_eq!(
                 options.lookback_depth(shard_kind),
-                BlockNumber::from(5),
+                BlockNumber::from(7),
                 "{shard_kind:?} {options:?}"
             );
         }
@@ -3235,9 +3237,7 @@ fn new_base_at(database: &Database, chain: &[BlockRoot], base_number: u64) -> Ne
         .block_tree_mut()
         .drop_blocks_below(BlockNumber::from(base_number));
     state.forget_base_block();
-    let new_base = state
-        .new_base(database.inner.options.block_confirmation_depth)
-        .unwrap();
+    let new_base = state.new_base().unwrap();
     assert_eq!(new_base.page_offset, base_page_offset);
 
     new_base
@@ -3743,6 +3743,7 @@ fn default_max_fork_tip_distance_is_accepted_with_small_block_confirmation_depth
     for block_confirmation_depth in 2..=6 {
         open_database_with_options(DatabaseOptions {
             block_confirmation_depth: BlockNumber::from(block_confirmation_depth),
+            child_shard_block_confirmation_depth: BlockNumber::from(3),
             child_shard_reorg_window: BlockNumber::ONE,
             retarget_interval: BlockNumber::ONE,
             entropy_injection_interval: BlockNumber::ONE,
@@ -4129,6 +4130,20 @@ fn open_rejects_another_genesis_root_or_block_confirmation_depth() {
         result.err(),
         Some(ClientDatabaseError::BlockConfirmationDepthMismatch { expected, stored })
             if expected == BlockNumber::from(6) && stored == BlockNumber::from(5)
+    );
+
+    let result = open_database_with_options(DatabaseOptions {
+        child_shard_block_confirmation_depth: BlockNumber::from(6),
+        ..database_options(&storage_backend)
+    });
+    let Some(ClientDatabaseError::ChildShardBlockConfirmationDepthMismatch { expected, stored }) =
+        result.err()
+    else {
+        panic!("Must not be opened with another block confirmation depth of child shards");
+    };
+    assert_eq!(
+        (expected, stored),
+        (BlockNumber::from(6), BlockNumber::from(5))
     );
 
     // Rejected openings leave the database intact

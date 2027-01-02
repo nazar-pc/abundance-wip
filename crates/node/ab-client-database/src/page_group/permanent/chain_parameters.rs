@@ -20,6 +20,11 @@ pub(crate) struct StorageItemPermanentChainParameters {
     ///
     /// [`ClientDatabaseOptions`]: crate::ClientDatabaseOptions
     pub(crate) block_confirmation_depth: BlockNumber,
+    /// Block confirmation depth of child shards the database is opened with, see
+    /// [`ClientDatabaseOptions`]
+    ///
+    /// [`ClientDatabaseOptions`]: crate::ClientDatabaseOptions
+    pub(crate) child_shard_block_confirmation_depth: BlockNumber,
 }
 
 impl StorageItemFields for StorageItemPermanentChainParameters {
@@ -51,6 +56,15 @@ impl StorageItemPermanentChainParameters {
                 expected: self.block_confirmation_depth,
                 stored: stored.block_confirmation_depth,
             });
+        }
+        if stored.child_shard_block_confirmation_depth != self.child_shard_block_confirmation_depth
+        {
+            return Err(
+                ClientDatabaseError::ChildShardBlockConfirmationDepthMismatch {
+                    expected: self.child_shard_block_confirmation_depth,
+                    stored: stored.child_shard_block_confirmation_depth,
+                },
+            );
         }
 
         Ok(())
