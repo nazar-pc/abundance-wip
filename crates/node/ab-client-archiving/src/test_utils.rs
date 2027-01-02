@@ -5,9 +5,7 @@ use ab_client_api::{
     BlockDetails, ChainInfo, ChainInfoWrite, PersistBlockError, PersistSegmentHeadersError,
     PersistedBlockInfo, ReadBlockError, SetBestBlockError,
 };
-use ab_client_consensus_common::{
-    BlockImportingNotification, ConsensusConstants, PotConsensusConstants,
-};
+use ab_client_consensus_common::BlockImportingNotification;
 use ab_core_primitives::address::Address;
 use ab_core_primitives::block::header::owned::GenericOwnedBlockHeader;
 use ab_core_primitives::block::header::{
@@ -21,8 +19,8 @@ use ab_core_primitives::block::owned::{
 };
 use ab_core_primitives::block::{BlockNumber, BlockRoot, BlockTimestamp};
 use ab_core_primitives::hashes::Blake3Hash;
-use ab_core_primitives::pot::{PotCheckpoints, PotOutput, SlotDuration, SlotNumber};
-use ab_core_primitives::segments::{HistorySize, LocalSegmentIndex, SegmentHeader};
+use ab_core_primitives::pot::{PotCheckpoints, PotOutput, SlotNumber};
+use ab_core_primitives::segments::{LocalSegmentIndex, SegmentHeader};
 use ab_core_primitives::shard::{NumShards, ShardIndex};
 use ab_core_primitives::solutions::{Solution, SolutionRange};
 use ab_core_primitives::transaction::owned::OwnedTransaction;
@@ -32,7 +30,7 @@ use cast_as::CastFrom;
 use futures::channel::mpsc;
 use futures::prelude::*;
 use std::collections::{HashMap, HashSet};
-use std::num::{NonZeroU8, NonZeroU16, NonZeroU32, NonZeroU64};
+use std::num::{NonZeroU16, NonZeroU32};
 use std::sync::Mutex;
 use std::{future, panic};
 use tokio::task::JoinHandle;
@@ -441,34 +439,6 @@ where
     }
 }
 
-/// Consensus constants with `block_confirmation_depth`, the rest doesn't matter to the archiver
-pub(crate) fn consensus_constants(block_confirmation_depth: BlockNumber) -> ConsensusConstants {
-    ConsensusConstants {
-        block_confirmation_depth,
-        child_shard_reorg_window: BlockNumber::from(2),
-        block_authoring_delay: SlotNumber::from(4),
-        pot: PotConsensusConstants {
-            entropy_injection_interval: BlockNumber::from(50),
-            entropy_injection_lookback_depth: NonZeroU8::new(2).unwrap(),
-            entropy_injection_delay: SlotNumber::from(15),
-        },
-        retarget_interval: BlockNumber::from(180),
-        slot_probability: (1, 10),
-        slot_duration: SlotDuration::from_millis(1000),
-        recent_segments: HistorySize::new(NonZeroU64::new(5).unwrap()),
-        recent_history_fraction: (
-            HistorySize::new(NonZeroU64::new(1).unwrap()),
-            HistorySize::new(NonZeroU64::new(5).unwrap()),
-        ),
-        max_pieces_in_sector: NonZeroU16::new(1000).unwrap(),
-        max_block_timestamp_drift: BlockTimestamp::from_millis(30_000),
-        shard_rotation_interval: BlockNumber::from(36),
-        shard_rotation_delay: BlockNumber::from(18),
-        min_beacon_chain_reference_depth: BlockNumber::from(2),
-        max_beacon_chain_reference_depth: BlockNumber::from(8),
-    }
-}
-
 /// Run `fut` on a runtime that the archiver task can run on
 pub(crate) fn run<Fut>(fut: Fut) -> Fut::Output
 where
@@ -508,7 +478,7 @@ where
             chain.clone(),
             block_importing_notification_receiver,
             archived_segment_notification_sender,
-            consensus_constants(block_confirmation_depth),
+            block_confirmation_depth,
             ErasureCoding::new(),
         )
         .await?;

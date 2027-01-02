@@ -23,7 +23,7 @@ use ab_archiving::archiver::{
     ArchiveBlockError, ArchiveBlockOutcome, Archiver, ArchiverInstantiationError,
 };
 use ab_client_api::{ChainInfo, ChainInfoWrite, PersistSegmentHeadersError, ReadBlockError};
-use ab_client_consensus_common::{BlockImportingNotification, ConsensusConstants};
+use ab_client_consensus_common::BlockImportingNotification;
 use ab_core_primitives::block::body::owned::GenericOwnedBlockBody;
 use ab_core_primitives::block::header::GenericBlockHeader;
 use ab_core_primitives::block::header::owned::GenericOwnedBlockHeader;
@@ -332,10 +332,13 @@ where
 /// the last shutdown and continue incrementally archiving blockchain history from there.
 ///
 /// Archiving is triggered by block importing notification (`block_importing_notification_receiver`)
-/// and tries to archive the block that the block being imported confirms (see
-/// [`ConsensusConstants::block_confirmation_depth`]). Block importing will then wait for archiver
-/// to acknowledge processing, which is necessary for ensuring that when a child of the block being
-/// imported is imported, the newly archived segment is already available deterministically.
+/// and tries to archive the block that the block being imported confirms, which is
+/// `block_confirmation_depth` blocks before it. It is
+/// `ConsensusConstants::block_confirmation_depth` on the beacon chain and
+/// `ConsensusConstants::child_shard_block_confirmation_depth` on other shards. Block importing will
+/// then wait for archiver to acknowledge processing, which is necessary for ensuring that when a
+/// child of the block being imported is imported, the newly archived segment is already available
+/// deterministically.
 ///
 /// Once a new segment is archived, a notification (`archived_segment_notification_sender`) will be
 /// sent and archiver will be paused until all receivers have provided an acknowledgement for it (or
@@ -352,7 +355,7 @@ pub async fn create_segment_archiver_task<Block, CI>(
     chain_info: CI,
     mut block_importing_notification_receiver: mpsc::Receiver<BlockImportingNotification>,
     mut archived_segment_notification_sender: mpsc::Sender<ArchivedSegmentNotification>,
-    consensus_constants: ConsensusConstants,
+    block_confirmation_depth: BlockNumber,
     erasure_coding: ErasureCoding,
 ) -> Result<
     impl Future<Output = Result<(), SegmentArchiverTaskError>> + Send + 'static,
@@ -365,7 +368,7 @@ where
     let maybe_archiver = if chain_info.last_segment_header().is_none() {
         let initialize_archiver_fut = initialize_archiver(
             &chain_info,
-            consensus_constants.block_confirmation_depth,
+            block_confirmation_depth,
             erasure_coding.clone(),
         );
         Some(initialize_archiver_fut.await?)
@@ -379,7 +382,7 @@ where
         } else {
             let initialize_archiver_fut = initialize_archiver(
                 &chain_info,
-                consensus_constants.block_confirmation_depth,
+                block_confirmation_depth,
                 erasure_coding.clone(),
             );
             initialize_archiver_fut.await?
@@ -396,7 +399,7 @@ where
         {
             let importing_block_number = block_importing_notification.block_number;
             let Some(block_number_to_archive) =
-                importing_block_number.checked_sub(consensus_constants.block_confirmation_depth)
+                importing_block_number.checked_sub(block_confirmation_depth)
             else {
                 // Too early to archive blocks
                 continue;
@@ -442,7 +445,7 @@ where
             if best_archived_block_number + BlockNumber::ONE != block_number_to_archive {
                 let initialize_archiver_fut = initialize_archiver(
                     &chain_info,
-                    consensus_constants.block_confirmation_depth,
+                    block_confirmation_depth,
                     erasure_coding.clone(),
                 );
                 InitializedArchiver {

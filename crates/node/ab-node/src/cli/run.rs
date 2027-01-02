@@ -841,7 +841,7 @@ impl Run {
                 client_database.clone(),
                 block_importing_notification_receiver,
                 archived_segment_notification_sender,
-                consensus_constants,
+                consensus_constants.block_confirmation_depth,
                 erasure_coding,
             ))
         })?;
