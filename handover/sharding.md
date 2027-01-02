@@ -253,14 +253,17 @@ Shards and the beacon chain have about the same pace, so this takes a beacon cha
 `block_confirmation_depth` blocks, or a shard that was much faster than the beacon chain. **Decided** to only leave a
 `TODO` for it (in part 2 or 3), a similar recovery mechanism will probably be needed for other cases too.
 
-**Proposed, not decided** (2027-01-02): concern of the maintainer about the `TODO` above is that all nodes of the shard get stuck
-at the same time, so there is nobody to sync from. With a depth of 200 blocks on all chains, an attacker with 30% of the
-space that tries all the time gets one given shard stuck about once in 8000 years, but one of 1000 shards about once in 60
-years (`simulations/shard_finality.py`). A rule can rule it out: shards get a larger confirmation depth `S`, like 300 blocks,
-and the reference of block `n` must be at least `block_confirmation_depth + 6` beacon chain blocks after the one of block
-`n - (S - 1)`. Then every beacon chain block that a final shard block depends on is final too. A shard that is much faster
-than the beacon chain has to wait for it. Rejected: refusing such beacon chain reorgs, since nodes only know some shards
-and would end up on different beacon chains. More complex: going back locally, which needs to undo segments too.
+**Decided** (2027-01-02): this replaces the `TODO` above. All nodes of the shard would be stuck at the same time, and there would
+be nobody to sync from. With a depth of 200 blocks on all chains, an attacker with 30% of the space that tries all the time
+gets one given shard stuck about once in 8000 years, but one of 1000 shards about once in 60 years
+(`simulations/shard_finality.py`). Instead, shards confirm blocks at `child_shard_block_confirmation_depth` (300), and the
+reference of block `n` must be at least 206 beacon chain blocks after the one of block `n - 299`. Then every beacon chain
+block that a confirmed shard block depends on is confirmed too.
+
+- The book part is on `claude/shard-confirmation-depth`, in review. The code is not written yet: the constants, the check in
+  verification, and a confirmation depth for each database instance and archiver instead of one for all.
+- Rejected: refusing such beacon chain reorgs, since nodes only know some shards and would end up on different beacon
+  chains. More complex: going back locally, which needs to undo segments too.
 
 Production comes before inclusion, unlike in [client database](client-database.md#what-to-work-on-next). Intermediate
 shard blocks don't depend on being included, while inclusion without real blocks could only be tested with made-up ones.
