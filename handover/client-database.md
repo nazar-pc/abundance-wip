@@ -172,7 +172,7 @@ tests. In `--dev` mode a database needs 2240 MiB.
 | Orphaned blocks budget 1 GiB, not 4  | 86             | 32                 | 32          |
 | Maximum block size 1 MiB             | 71             | 34                 | 34          |
 | Maximum block size 10 MiB            | 140            | 57                 | 57          |
-| `shard_confirmation_depth` 720       | 91             | 44                 | 44          |
+| `child_shard_reorg_window` 720       | 91             | 44                 | 44          |
 | Dev chain constants, without `--dev` | 70 (17.5 GiB)  |                    |             |
 
 What a node needs in total, with production constants:
@@ -186,7 +186,7 @@ What a node needs in total, with production constants:
 What dominates:
 
 - **Beacon chain:** three terms make up most of the 99 page groups.
-  - About 36 are blocks. They are kept `2 * block_confirmation_depth + shard_confirmation_depth` deep plus a slack for
+  - About 36 are blocks. They are kept `2 * block_confirmation_depth + child_shard_reorg_window` deep plus a slack for
     crashes, about 1700 blocks of the maximum size, for the shard segment roots in them. Header lookups need about half
     of that depth. Keeping the roots without the blocks would save about 15 page groups, it wasn't explored.
   - 33 are the permanent log, mostly super segment headers of up to 10 PiB of history of all shards.

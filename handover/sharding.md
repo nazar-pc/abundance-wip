@@ -27,7 +27,7 @@ By the maintainer on 2026-12-30:
   blocks with the same block number have the same weight, and the database can follow the longest chain. This is a
   consequence of the design and not a rule of its own.
 - **A parent shard has to compare the weight of chains of its child shards** (2026-12-31), with `BlockWeight`.
-  `shard_confirmation_depth` is much larger than `block_confirmation_depth`, so forks there can contain retargets.
+  `child_shard_reorg_window` is much larger than `block_confirmation_depth`, so forks there can contain retargets.
 - Shard blocks take the solution range from the beacon chain block they reference, so blocks with the same block number
   can still differ in weight if they reference both sides of a retarget. **Decided** (2026-12-31) not to handle it, it
   only matters when forks are almost equally heavy. Shifting retargets by the maximum reference depth doesn't help, forks
@@ -97,7 +97,7 @@ The scripts are in [simulations](simulations). `reference_rules.py` compares oth
 
 ### A segment of an abandoned shard block gets confirmed
 
-The beacon chain drops a segment of a shard only if a later block in the shard confirmation window includes a new
+The beacon chain drops a segment of a shard only if a later block in the child shard reorg window includes a new
 segment of the same shard with the same or a lower local segment index (`surviving_shard_segment_roots()` in
 `ab-client-consensus-common/src/super_segments.rs`, and the book's `Consensus/Sharding/Sharded_history.md`). A
 shard that replaces the block without including another segment isn't noticed:
@@ -105,7 +105,7 @@ shard that replaces the block without including another segment isn't noticed:
 1. A farm uses one valid solution for an intermediate shard block with a made-up segment, and the beacon chain includes
    it. It can't know that the segment is wrong.
 2. Honest nodes of the shard replace the block. Their fork has no segment, because the shard has no complete one yet.
-3. The made-up segment is confirmed after `shard_confirmation_depth` blocks and becomes a part of global history.
+3. The made-up segment is confirmed after `child_shard_reorg_window` blocks and becomes a part of global history.
 4. The real segment with this index comes later. The shard has to include it, and `check_beacon_chain_shard_segments()` rejects it
    with `ShardSegmentAlreadyConfirmed`. Once blocks have to be included without gaps, nothing of the shard can be
    included anymore.
@@ -157,7 +157,7 @@ Going back to a lower best block is then only needed for shards, and comes with 
   block producer.
 - **Segments of leaf shards on intermediate shards:** `check_beacon_chain_shard_segments()` can't be used there. It needs
   the segments that earlier blocks of the same chain included, which the database only has for the beacon chain. And its
-  rules are about beacon chain blocks: after the shard confirmation window, it continues from super segments. An
+  rules are about beacon chain blocks: after the child shard reorg window, it continues from super segments. An
   intermediate shard isn't at the pace of the beacon chain, so a segment can leave the window before it is in a super
   segment, and then the check rejects the next, valid one. **Decided** to leave it for the light client of
   leaf shards.
