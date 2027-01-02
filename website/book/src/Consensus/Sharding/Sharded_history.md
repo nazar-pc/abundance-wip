@@ -144,11 +144,11 @@ needs] shows how rare that is.
 
 [How much space a leaf shard needs]: ../Security.md#how-much-space-a-leaf-shard-needs
 
-A transaction on a shard has the same two levels of confirmation. The shard confirms it after `block_confirmation_depth`
-blocks of its own. That is as safe as the farms that are assigned to the shard at that time. Once the beacon chain has
-confirmed it too, replacing it would take a majority over several rotations. Other shards don't follow the shard and
-only see it through the beacon chain. So they have to wait for the beacon chain too before they can rely on the
-transaction, which makes this wait the latency of communication between shards.
+A transaction on a shard has the same two levels of confirmation. The shard confirms it after
+`child_shard_block_confirmation_depth` blocks of its own. That is as safe as the farms that are assigned to the shard at
+that time. Once the beacon chain has confirmed it too, replacing it would take a majority over several rotations. Other
+shards don't follow the shard and only see it through the beacon chain. So they have to wait for the beacon chain too
+before they can rely on the transaction, which makes this wait the latency of communication between shards.
 
 ## Blocks of child shards
 

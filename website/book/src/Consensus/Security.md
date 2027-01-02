@@ -388,6 +388,51 @@ harm shards could do more.
 
 </details>
 
+### Beacon chain reorgs and confirmed shard blocks
+
+**Threat:** a deep beacon chain reorg makes shard blocks invalid that the shard has already confirmed. All nodes of the
+shard are stuck then.
+
+Without protection, the risk grows with the number of shards. Each of them advances at a slightly different pace, and
+the one that is furthest ahead of the beacon chain decides how deep the reorg has to be. If shards confirmed blocks at
+the same depth as the beacon chain, an attacker with 30% of all space that tries all the time would succeed about once
+in 8000 years for a given shard, but about once in 60 years for any of 1000 shards.
+
+The protocol rules this out: a shard block that makes an earlier one permanent has to show that the beacon chain blocks
+that the earlier one depends on are permanent as well (see [Keeping up with the beacon chain]). The cost is that a shard
+that is too far ahead has to wait. `child_shard_block_confirmation_depth` is larger than `block_confirmation_depth` to
+make that rare. This is how often a shard that is as fast as the beacon chain on average has to wait:
+
+[Keeping up with the beacon chain]: Sharding/Shard_blocks.md#keeping-up-with-the-beacon-chain
+
+| `child_shard_block_confirmation_depth` | Waiting  |
+|----------------------------------------|----------|
+| 200                                    | 64%      |
+| 240                                    | 5.9%     |
+| 260                                    | 0.7%     |
+| 280                                    | 0.04%    |
+| 300                                    | < 0.002% |
+
+The planned depth of 300 blocks leaves room for shards with more space than average, which have faster blocks.
+
+<details>
+<summary>How the numbers were computed</summary>
+
+**Waiting.** A shard and the beacon chain find blocks independently and equally often. Of all blocks that either of them
+finds, each is a shard block with a chance of 1/2. So the number of beacon chain blocks during a given number of shard
+blocks has a negative binomial distribution. The table has the chance that there are fewer than 206 of them, the minimum
+advance, during `child_shard_block_confirmation_depth - 1` shard blocks.
+
+**Reorgs.** The chance of a beacon chain reorg of each depth comes from the model of a single fork in
+[How much space has to be honest], with 2 s of delay. Instead of modelling many forks, the attacker gets a share of 33.6%
+of all blocks found, with which a reorg of 157 blocks succeeds once in 1000 years like in the full model.
+
+**Stuck shards.** A reorg makes a confirmed shard block invalid if it is at least as deep as the number of beacon chain
+blocks during the last `block_confirmation_depth` shard blocks. The chance is summed up over all depths that nodes
+accept. For many shards, it is the chance that it happens to at least one of them.
+
+</details>
+
 ## How much space has to be honest
 
 The protocol is designed for at least 70% of all plotted space being honest. A simple majority isn't enough, for three

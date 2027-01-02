@@ -57,17 +57,19 @@ life of a chain. Times assume a block every 12 s.
 
 ### Shards
 
-| Constant                           | Value                         | What it sets                                                                   | See                      |
-|------------------------------------|-------------------------------|--------------------------------------------------------------------------------|--------------------------|
-| `shard_rotation_interval`          | 360 blocks, about 72 min      | How long a farm stays on a shard                                               | [Rotations]              |
-| `shard_rotation_delay`             | 200 blocks, about 40 min      | Blocks between the entropy of a rotation and its start                         | [Rotations]              |
-| `child_shard_reorg_window`         | 1080 blocks, about 3 h 36 min | How long the beacon chain waits for a shard to replace its blocks and segments | [Sharded history]        |
-| `min_beacon_chain_reference_depth` | 2 blocks                      | How recent the beacon chain block that a shard block references can be         | [Beacon chain reference] |
-| `max_beacon_chain_reference_depth` | 8 blocks                      | How old the beacon chain block that a shard block references can be            | [Beacon chain reference] |
+| Constant                               | Value                         | What it sets                                                                   | See                                |
+|----------------------------------------|-------------------------------|--------------------------------------------------------------------------------|------------------------------------|
+| `shard_rotation_interval`              | 360 blocks, about 72 min      | How long a farm stays on a shard                                               | [Rotations]                        |
+| `shard_rotation_delay`                 | 200 blocks, about 40 min      | Blocks between the entropy of a rotation and its start                         | [Rotations]                        |
+| `child_shard_reorg_window`             | 1080 blocks, about 3 h 36 min | How long the beacon chain waits for a shard to replace its blocks and segments | [Sharded history]                  |
+| `child_shard_block_confirmation_depth` | 300 blocks, about 60 min      | When intermediate and leaf shards confirm a block                              | [Keeping up with the beacon chain] |
+| `min_beacon_chain_reference_depth`     | 2 blocks                      | How recent the beacon chain block that a shard block references can be         | [Beacon chain reference]           |
+| `max_beacon_chain_reference_depth`     | 8 blocks                      | How old the beacon chain block that a shard block references can be            | [Beacon chain reference]           |
 
 [Rotations]: Sharding/Shard_assignment.md#rotations
 [Sharded history]: Sharding/Sharded_history.md
 [Beacon chain reference]: Sharding/Shard_blocks.md#which-block-is-referenced
+[Keeping up with the beacon chain]: Sharding/Shard_blocks.md#keeping-up-with-the-beacon-chain
 
 ### How the constants depend on each other
 
@@ -81,6 +83,9 @@ Constants can't be chosen one by one. These relations must hold, and they are ch
   rotation is confirmed (see [Rotations]).
 - `child_shard_reorg_window` is larger than `shard_rotation_interval`, so that farms of several rotations can replace a
   wrong segment (see [Why the wait is long]).
+- `child_shard_block_confirmation_depth` is larger than `block_confirmation_depth + max_beacon_chain_reference_depth -
+  min_beacon_chain_reference_depth + 1`, so that a shard that is as fast as the beacon chain rarely has to wait for it
+  (see [Keeping up with the beacon chain]).
 - `entropy_injection_delay` is more than `block_authoring_delay + 1`, so that injected entropy is really mixed in and
   known to timekeepers in time (see [Why the delay]).
 - `entropy_injection_interval` is larger than `entropy_injection_delay`, so that one injection takes effect before the
