@@ -212,7 +212,11 @@ merged:
    - The lower best block isn't recorded on disk. After a restart, the longest chain is the best one again.
    - It was compared with a simple model in 1000 random runs with restarts, delayed writes and the minimum database size.
      That test isn't in the repository.
-3. Import: `ChildShardBlockImport` on `claude/intermediate-shard-import`, in review. It works for leaf shards too.
+3. Import: `IntermediateShardBlockImport` on `claude/intermediate-shard-import`, in review. Each shard kind has its own
+   import, since leaf shards have user transactions. What all kinds share is in `shared.rs`, and the checks against the
+   beacon chain that leaf shards need too are in `child_shard.rs`. `BlockVerification` is one trait for every shard kind.
+   - Shard blocks can only reference beacon chain blocks that are imported already. Blocks at depth 2 or more are usually
+     imported long before. Sync has to import the beacon chain first anyway, since shard blocks need its super segments.
    - **Decided** (2027-01-01): only the reference and Proof-of-Time outputs depend on the best beacon chain, and both are
      cheap to check. Block import repeats these two checks right before it persists a block, holding a lock that
      `update_best_block()` also takes, so no change of the beacon chain can be missed. Expensive checks must stay in
