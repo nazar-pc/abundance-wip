@@ -110,6 +110,47 @@ valid if the new fork also contains the referenced block at an allowed depth, an
 The first shard block that isn't valid anymore is discarded together with all blocks after it. The shard continues from
 the block before it, so the block number of its best block can decrease.
 
+### Keeping up with the beacon chain
+
+A shard can't replace blocks that it has confirmed. If a beacon chain reorg made such a block invalid, all nodes of the
+shard would be stuck at the same time, and there would be nobody to sync from. So a shard must not confirm a block
+before the beacon chain has confirmed all blocks that it depends on. Two things ensure this:
+
+- **More confirmations.** Intermediate and leaf shards confirm blocks at `child_shard_block_confirmation_depth`. It is
+  planned to be 300 blocks, more than the `block_confirmation_depth` of 200 blocks on the beacon chain.
+- **A minimum advance of the beacon chain.** The depth counts shard blocks, and the beacon chain may produce far fewer
+  blocks in the same time. So each shard block also has to show that the beacon chain has advanced enough since the
+  block that it makes permanent.
+
+After shard block `n`, block `m` can't be replaced anymore (see [The confirmation depth]). Block `n` is only valid if:
+
+```text
+m = n - child_shard_block_confirmation_depth + 1
+min_advance = block_confirmation_depth
+    + max_beacon_chain_reference_depth
+    - min_beacon_chain_reference_depth
+
+reference(n) >= reference(m) + min_advance
+```
+
+`reference` is the block number of the referenced beacon chain block. With the planned values, `min_advance` is 206
+blocks. For example, shard block 1000 makes block 701 permanent. If block 701 references beacon chain block 5000, block
+1000 has to reference block 5206 or a later one. The first blocks of a shard have no block `m`, and the rule doesn't
+apply to them.
+
+The number follows from what block `m` depends on. It depends on up to `max_beacon_chain_reference_depth` blocks after
+the one it references, and on the slot of the block after them: if that block were replaced, the new one could have a
+slot before block `m`. A reorg replaces at most `block_confirmation_depth - 1` blocks, and at least
+`min_beacon_chain_reference_depth` blocks come after the one that block `n` references.
+
+Shards normally don't notice this rule, because all chains produce blocks at about the same pace. A shard that gets too
+far ahead has to wait for the next beacon chain blocks. With the planned values, it can have at most 1.45 times as many
+blocks as the beacon chain in the long run. [Beacon chain reorgs and confirmed shard blocks] shows how the depth was
+chosen.
+
+[The confirmation depth]: ../Blocks/Confirmation.md#the-confirmation-depth
+[Beacon chain reorgs and confirmed shard blocks]: ../Security.md#beacon-chain-reorgs-and-confirmed-shard-blocks
+
 ## The block root
 
 The block root is the root of a tree over the header parts, like on the beacon chain. The leaves are in this order:

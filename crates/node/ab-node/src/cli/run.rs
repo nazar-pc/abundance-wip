@@ -293,7 +293,7 @@ impl DatabaseSizeOptions {
 
         ClientDatabaseOptions {
             block_confirmation_depth: consensus_constants.block_confirmation_depth,
-            shard_confirmation_depth: consensus_constants.shard_confirmation_depth,
+            child_shard_reorg_window: consensus_constants.child_shard_reorg_window,
             retarget_interval: consensus_constants.retarget_interval,
             entropy_injection_interval: consensus_constants.pot.entropy_injection_interval,
             entropy_injection_lookback_depth: consensus_constants

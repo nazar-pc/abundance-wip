@@ -184,13 +184,13 @@ where
         .min(num_segments);
     // Super segments written along with the blocks of the retained segments. A block's super
     // segment has its own segments and the segments of other shards that an earlier block lists,
-    // `block_confirmation_depth + shard_confirmation_depth` blocks back. When that earlier block is
+    // `block_confirmation_depth + child_shard_reorg_window` blocks back. When that earlier block is
     // archived, the super segment's pages are already counted with it (see
     // `max_pages_per_byte()`).
     let num_retained_segments_super_segments = num_retained_segments_own_segments
         .checked_add(num_following_blocks)?
         .checked_add(block_confirmation_depth)?
-        .checked_add(u64::from(options.shard_confirmation_depth))?;
+        .checked_add(u64::from(options.child_shard_reorg_window))?;
 
     // Each own segment writes a page with the segment headers after the last full page
     let num_own_segments_pages = num_lookback_own_segments.max(num_retained_segments_own_segments);
